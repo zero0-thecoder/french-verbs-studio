@@ -1,0 +1,736 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
+import {
+  Award,
+  CheckCircle2,
+  ChevronRight,
+  History,
+  RotateCcw,
+  Volume2,
+  XCircle,
+  Play,
+} from 'lucide-react';
+import { db, handleFirestoreError, OperationType } from '../firebase';
+import { useAuth } from '../context/AuthContext';
+import {
+  ALL_QUIZ_TOPICS,
+  SECTION_QUIZZES,
+  SKILL_QUIZZES,
+  getClbBand,
+} from '../data/quizzesData';
+import { VERB_SECTIONS, speakFrench } from '../data/verbsData';
+import { CrimsonWave } from './BrandMark';
+
+function formatDate(ts) {
+  if (!ts) return 'Just now';
+  try {
+    const date = typeof ts.toDate === 'function' ? ts.toDate() : new Date(ts);
+    return date.toLocaleDateString('en-CA', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  } catch {
+    return '—';
+  }
+}
+
+export function QuizzesView({
+  attempts,
+  attemptsLoading,
+  onAttemptSaved,
+  onNavigate,
+  initialTopicId,
+  onConsumeInitialTopic,
+}) {
+  const { user, profile, masteredVerbs, signInWithGoogle } = useAuth();
+  const [subTab, setSubTab] = useState('practice'); // 'practice' | 'history'
+  const [practiceGroup, setPracticeGroup] = useState('sections'); // 'sections' | 'skills'
+  const [activeTopic, setActiveTopic] = useState(null);
+  const [quizIndex, setQuizIndex] = useState(0);
+  const [selectedOption, setSelectedOption] = useState(null);
+  const [score, setScore] = useState(0);
+  const [missedFocus, setMissedFocus] = useState([]);
+  const [quizDone, setQuizDone] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [savedFlag, setSavedFlag] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const [historyFilter, setHistoryFilter] = useState('all');
+
+  const sectionById = useMemo(() => {
+    const map = {};
+    VERB_SECTIONS.forEach((s) => {
+      map[s.id] = s;
+    });
+    return map;
+  }, []);
+
+  const startTopic = (topic) => {
+    setActiveTopic(topic);
+    setQuizIndex(0);
+    setSelectedOption(null);
+    setScore(0);
+    setMissedFocus([]);
+    setQuizDone(false);
+    setSavedFlag(false);
+    setSaveError('');
+  };
+
+  useEffect(() => {
+    if (!initialTopicId) return;
+    const match = ALL_QUIZ_TOPICS.find((t) => t.id === initialTopicId);
+    if (match) {
+      setSubTab('practice');
+      setPracticeGroup(match.category === 'section' ? 'sections' : 'skills');
+      startTopic(match);
+    }
+    if (onConsumeInitialTopic) onConsumeInitialTopic();
+  }, [initialTopicId, onConsumeInitialTopic]);
+
+  const handleOptionSelect = (option) => {
+    if (selectedOption !== null || !activeTopic) return;
+    setSelectedOption(option);
+    const q = activeTopic.questions[quizIndex];
+    if (option === q.correct) {
+      setScore((s) => s + 1);
+    } else if (q.focus) {
+      setMissedFocus((prev) => (prev.includes(q.focus) ? prev : [...prev, q.focus]));
+    }
+  };
+
+  const saveAttempt = async (topic, finalScore, weakItems) => {
+    if (!user) return;
+    setSaving(true);
+    setSaveError('');
+    const total = topic.questions.length;
+    const pct = Math.round((finalScore / total) * 100);
+    const payload = {
+      userId: user.uid,
+      studentName: (profile?.displayName || user.displayName || user.email || 'Student').slice(0, 120),
+      topicId: topic.id,
+      topicTitle: topic.title.slice(0, 140),
+      score: finalScore,
+      totalQuestions: total,
+      percentage: pct,
+      weakVerbs: weakItems.slice(0, 20),
+      createdAt: serverTimestamp(),
+    };
+    try {
+      await addDoc(collection(db, 'quizAttempts'), payload);
+      setSavedFlag(true);
+      if (onAttemptSaved) await onAttemptSaved();
+    } catch (err) {
+      setSaveError('Quiz completed, but we could not save this attempt to your history.');
+      handleFirestoreError(err, OperationType.CREATE, 'quizAttempts');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleNextQuestion = async () => {
+    if (!activeTopic) return;
+    if (quizIndex + 1 >= activeTopic.questions.length) {
+      setQuizDone(true);
+      await saveAttempt(activeTopic, score, missedFocus);
+    } else {
+      setQuizIndex((i) => i + 1);
+      setSelectedOption(null);
+    }
+  };
+
+  const bestByTopic = useMemo(() => {
+    const map = {};
+    attempts.forEach((a) => {
+      if (!map[a.topicId] || a.percentage > map[a.topicId]) {
+        map[a.topicId] = a.percentage;
+      }
+    });
+    return map;
+  }, [attempts]);
+
+  const filteredHistory = useMemo(() => {
+    if (historyFilter === 'all') return attempts;
+    return attempts.filter((a) => a.topicId === historyFilter);
+  }, [attempts, historyFilter]);
+
+  const stats = useMemo(() => {
+    if (attempts.length === 0) {
+      return { count: 0, average: 0, best: 0 };
+    }
+    const sum = attempts.reduce((acc, a) => acc + (a.percentage || 0), 0);
+    const best = attempts.reduce((max, a) => Math.max(max, a.percentage || 0), 0);
+    return {
+      count: attempts.length,
+      average: Math.round(sum / attempts.length),
+      best,
+    };
+  }, [attempts]);
+
+  const frequentWeakSpots = useMemo(() => {
+    const counts = {};
+    attempts.forEach((a) => {
+      (a.weakVerbs || []).forEach((item) => {
+        counts[item] = (counts[item] || 0) + 1;
+      });
+    });
+    return Object.entries(counts)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5);
+  }, [attempts]);
+
+  const band = stats.count > 0 ? getClbBand(stats.average) : null;
+
+  return (
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-8 ff-fade-in">
+      {/* Header */}
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-sand pb-6">
+        <div className="space-y-2">
+          <p className="text-xs font-semibold uppercase tracking-[0.12em] text-ink-muted">
+            Self-Evaluation · {SECTION_QUIZZES.length} Verb Section Quizzes · {SKILL_QUIZZES.length} TCF Skill Drills
+          </p>
+          <h1 className="font-display text-3xl sm:text-4xl font-semibold text-royal">
+            Quizzes & Progress Tracking
+          </h1>
+          <CrimsonWave className="w-20 h-2.5" />
+        </div>
+
+        {/* Practice / History Switch */}
+        <div className="inline-flex bg-cream-soft border border-sand p-1 rounded-lg self-start md:self-auto">
+          <button
+            onClick={() => {
+              setSubTab('practice');
+            }}
+            className={`px-4 py-1.5 rounded-md text-sm font-semibold whitespace-nowrap shrink-0 transition-colors ${
+              subTab === 'practice'
+                ? 'bg-white text-royal border border-sand'
+                : 'text-ink-muted hover:text-royal'
+            }`}
+          >
+            Practice Topics
+          </button>
+          <button
+            onClick={() => {
+              setSubTab('history');
+              setActiveTopic(null);
+            }}
+            className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md text-sm font-semibold whitespace-nowrap shrink-0 transition-colors ${
+              subTab === 'history'
+                ? 'bg-white text-royal border border-sand'
+                : 'text-ink-muted hover:text-royal'
+            }`}
+          >
+            <History className="w-4 h-4" />
+            Score History
+            {attempts.length > 0 && (
+              <span className="font-mono tabular-nums text-xs text-ink-muted">
+                ({attempts.length})
+              </span>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* PRACTICE TAB */}
+      {subTab === 'practice' ? (
+        activeTopic ? (
+          <div className="max-w-2xl mx-auto">
+            {quizDone ? (
+              <div className="bg-white border border-sand rounded-2xl p-8 sm:p-10 text-center space-y-6 ff-fade-in">
+                <div className="w-16 h-16 mx-auto rounded-full bg-royal-soft text-royal flex items-center justify-center">
+                  <Award className="w-8 h-8" />
+                </div>
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold uppercase tracking-[0.12em] text-ink-muted">
+                    {activeTopic.title}
+                  </p>
+                  <h2 className="font-display text-3xl font-semibold text-royal">
+                    Quiz Complete
+                  </h2>
+                  <p className="text-lg text-ink">
+                    Score:{' '}
+                    <span className="font-mono tabular-nums font-semibold text-royal">
+                      {score} / {activeTopic.questions.length}
+                    </span>{' '}
+                    <span className="font-mono tabular-nums text-ink-muted">
+                      ({Math.round((score / activeTopic.questions.length) * 100)}%)
+                    </span>
+                  </p>
+                </div>
+
+                <div className="text-sm text-ink-muted max-w-md mx-auto">
+                  {saving
+                    ? 'Saving score to your account...'
+                    : savedFlag
+                      ? 'Saved to your Score History.'
+                      : !user
+                        ? 'Sign in with Google to track your progress and weak topics across sessions.'
+                        : saveError
+                          ? saveError
+                          : ''}
+                </div>
+
+                {missedFocus.length > 0 && (
+                  <div className="bg-cream-soft/70 border border-sand rounded-xl p-4 text-left space-y-1.5">
+                    <p className="text-xs font-semibold text-royal uppercase tracking-wide">
+                      Review These Before Your Next Attempt
+                    </p>
+                    <p className="text-sm text-ink">
+                      {missedFocus.join(' · ')}
+                    </p>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap justify-center gap-3 pt-2">
+                  <button
+                    onClick={() => startTopic(activeTopic)}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-royal text-white text-sm font-semibold hover:bg-royal-dark transition-colors"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    Retake Quiz
+                  </button>
+                  <button
+                    onClick={() => {
+                      setActiveTopic(null);
+                      setSubTab('history');
+                    }}
+                    className="px-5 py-2.5 rounded-lg border border-sand bg-white text-royal text-sm font-semibold hover:border-royal transition-colors"
+                  >
+                    View Score History
+                  </button>
+                  <button
+                    onClick={() => setActiveTopic(null)}
+                    className="px-5 py-2.5 rounded-lg text-sm font-medium text-ink-muted hover:text-royal transition-colors"
+                  >
+                    All Topics
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="bg-white border border-sand rounded-2xl p-6 sm:p-8 space-y-6 ff-fade-in">
+                <div className="flex items-center justify-between text-xs font-medium text-ink-muted">
+                  <button
+                    onClick={() => setActiveTopic(null)}
+                    className="text-royal hover:text-crimson transition-colors font-semibold"
+                  >
+                    ← All Topics
+                  </button>
+                  <span className="font-mono tabular-nums">
+                    Question {quizIndex + 1} / {activeTopic.questions.length}
+                    <span aria-hidden="true" className="mx-2">·</span>
+                    Score: {score}
+                  </span>
+                </div>
+
+                {/* Progress Bar */}
+                <div className="w-full h-1.5 bg-cream-deep rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-royal transition-all duration-200"
+                    style={{
+                      width: `${((quizIndex + 1) / activeTopic.questions.length) * 100}%`,
+                    }}
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold uppercase tracking-[0.1em] text-crimson">
+                    {activeTopic.title} · Choose the best answer
+                  </p>
+                  <div className="flex items-start justify-between gap-3">
+                    <h2 className="font-display text-2xl sm:text-[1.7rem] font-semibold text-ink leading-snug">
+                      {activeTopic.questions[quizIndex].prompt}
+                    </h2>
+                    <button
+                      onClick={() =>
+                        speakFrench(
+                          activeTopic.questions[quizIndex].prompt.replace(/______/g, '...')
+                        )
+                      }
+                      aria-label="Listen to question"
+                      className="p-2 rounded-lg text-royal hover:bg-royal-soft transition-colors shrink-0"
+                    >
+                      <Volume2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  {activeTopic.questions[quizIndex].options.map((opt) => {
+                    const isSelected = selectedOption === opt;
+                    const isCorrect = opt === activeTopic.questions[quizIndex].correct;
+                    let cls =
+                      'border-sand bg-white text-ink hover:border-royal hover:bg-royal-soft/40';
+
+                    if (selectedOption !== null) {
+                      if (isCorrect) {
+                        cls = 'border-pine bg-pine-soft text-pine font-semibold';
+                      } else if (isSelected) {
+                        cls = 'border-crimson bg-crimson-soft text-crimson-dark font-semibold';
+                      } else {
+                        cls = 'border-sand bg-cream-soft/50 text-ink-subtle';
+                      }
+                    }
+
+                    return (
+                      <button
+                        key={opt}
+                        onClick={() => handleOptionSelect(opt)}
+                        disabled={selectedOption !== null}
+                        className={`w-full text-left px-4 py-3.5 rounded-xl border text-base transition-colors flex items-center justify-between ${cls}`}
+                      >
+                        <span>{opt}</span>
+                        {selectedOption !== null && isCorrect && (
+                          <CheckCircle2 className="w-5 h-5 text-pine shrink-0" />
+                        )}
+                        {selectedOption !== null && isSelected && !isCorrect && (
+                          <XCircle className="w-5 h-5 text-crimson shrink-0" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {selectedOption !== null && (
+                  <div className="bg-cream-soft/80 border border-sand rounded-xl p-5 space-y-4 ff-fade-in">
+                    <p className="text-sm text-ink leading-relaxed">
+                      <strong className="font-semibold text-royal">Explanation: </strong>
+                      {activeTopic.questions[quizIndex].explanation}
+                    </p>
+                    <button
+                      onClick={handleNextQuestion}
+                      className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-lg bg-royal text-white text-sm font-semibold hover:bg-royal-dark transition-colors"
+                    >
+                      {quizIndex + 1 >= activeTopic.questions.length
+                        ? 'See Results'
+                        : 'Next Question'}
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-6">
+            {/* Fragment Quiz Group Toggle */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="inline-flex bg-cream-soft border border-sand p-1 rounded-lg self-start">
+                <button
+                  onClick={() => setPracticeGroup('sections')}
+                  className={`px-4 py-1.5 rounded-md text-sm font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    practiceGroup === 'sections'
+                      ? 'bg-white text-royal border border-sand'
+                      : 'text-ink-muted hover:text-royal'
+                  }`}
+                >
+                  By Verb Section{' '}
+                  <span className="font-mono tabular-nums text-xs text-ink-muted">
+                    ({SECTION_QUIZZES.length})
+                  </span>
+                </button>
+                <button
+                  onClick={() => setPracticeGroup('skills')}
+                  className={`px-4 py-1.5 rounded-md text-sm font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    practiceGroup === 'skills'
+                      ? 'bg-white text-royal border border-sand'
+                      : 'text-ink-muted hover:text-royal'
+                  }`}
+                >
+                  Mixed &amp; TCF Skills{' '}
+                  <span className="font-mono tabular-nums text-xs text-ink-muted">
+                    ({SKILL_QUIZZES.length})
+                  </span>
+                </button>
+              </div>
+              <p className="text-xs text-ink-muted">
+                {practiceGroup === 'sections'
+                  ? 'Test one verb section at a time as you study in the Verb Studio.'
+                  : 'Mixed cross-section drills covering tenses, prepositions, and B2 connectors.'}
+              </p>
+            </div>
+
+            {practiceGroup === 'sections' ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                {SECTION_QUIZZES.map((topic) => {
+                  const best = bestByTopic[topic.id];
+                  const sec = sectionById[topic.sectionId];
+                  const masteredInSection = sec
+                    ? sec.verbs.filter((v) => masteredVerbs.includes(v.infinitive)).length
+                    : 0;
+                  const totalInSection = sec ? sec.verbs.length : 0;
+
+                  return (
+                    <div
+                      key={topic.id}
+                      className="bg-white border border-sand rounded-2xl p-6 flex flex-col justify-between space-y-5 hover:border-royal transition-colors"
+                    >
+                      <div className="space-y-2.5">
+                        <p className="text-xs text-ink-muted font-medium">
+                          <span className="font-mono tabular-nums font-semibold text-royal">
+                            {topic.sectionNumber}
+                          </span>
+                          <span aria-hidden="true" className="mx-1.5">·</span>
+                          <span>{topic.targetLevel}</span>
+                          <span aria-hidden="true" className="mx-1.5">·</span>
+                          <span className="font-mono tabular-nums">
+                            {topic.questions.length} q
+                          </span>
+                        </p>
+                        <h2 className="font-display text-xl font-semibold text-royal leading-snug">
+                          {topic.title}
+                        </h2>
+                        <p className="text-sm text-ink-muted leading-relaxed">
+                          {topic.description}
+                        </p>
+                      </div>
+
+                      <div className="pt-4 border-t border-sand flex items-center justify-between gap-3">
+                        <div className="text-[11px] font-mono tabular-nums text-ink-muted leading-snug">
+                          <div>
+                            {totalInSection > 0
+                              ? `${masteredInSection}/${totalInSection} verbs mastered`
+                              : ''}
+                          </div>
+                          <div className={best !== undefined ? 'text-pine font-semibold' : ''}>
+                            {best !== undefined ? `Best: ${best}%` : 'Not attempted'}
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => startTopic(topic)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-royal text-white text-xs font-semibold hover:bg-royal-dark transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                          Start
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                {SKILL_QUIZZES.map((topic, idx) => {
+                  const best = bestByTopic[topic.id];
+                  return (
+                    <div
+                      key={topic.id}
+                      className="bg-white border border-sand rounded-2xl p-7 flex flex-col justify-between space-y-6 hover:border-royal transition-colors"
+                    >
+                      <div className="space-y-3">
+                        <p className="text-xs text-ink-muted font-medium">
+                          <span className="font-mono tabular-nums font-semibold text-royal">
+                            {String(idx + 1).padStart(2, '0')}.
+                          </span>{' '}
+                          {topic.skill}
+                          <span aria-hidden="true" className="mx-1.5">·</span>
+                          <span>{topic.targetLevel}</span>
+                          <span aria-hidden="true" className="mx-1.5">·</span>
+                          <span className="font-mono tabular-nums">
+                            {topic.questions.length} questions
+                          </span>
+                        </p>
+                        <h2 className="font-display text-2xl font-semibold text-royal">
+                          {topic.title}
+                        </h2>
+                        <p className="text-sm text-ink-muted leading-relaxed">
+                          {topic.description}
+                        </p>
+                      </div>
+
+                      <div className="pt-4 border-t border-sand flex items-center justify-between gap-4">
+                        <span className="text-xs font-mono tabular-nums text-ink-muted">
+                          {best !== undefined ? `Best score: ${best}%` : 'Not attempted yet'}
+                        </span>
+                        <button
+                          onClick={() => startTopic(topic)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-royal text-white text-sm font-semibold hover:bg-royal-dark transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                          Start Quiz
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )
+      ) : (
+        /* SCORE HISTORY TAB */
+        <div className="space-y-8">
+          {!user ? (
+            <div className="bg-white border border-sand rounded-2xl p-10 text-center space-y-4">
+              <History className="w-8 h-8 text-royal mx-auto" />
+              <h2 className="font-display text-2xl font-semibold text-royal">
+                Sign in to view your score history
+              </h2>
+              <p className="text-sm text-ink-muted max-w-md mx-auto">
+                Every quiz you finish while signed in is linked securely to your account so you can
+                track your climb toward CLB 7+.
+              </p>
+              <button
+                onClick={signInWithGoogle}
+                className="px-5 py-2.5 rounded-lg bg-royal text-white text-sm font-semibold hover:bg-royal-dark transition-colors"
+              >
+                Sign In with Google
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* KPI Summary Strip */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-white border border-sand rounded-xl p-5">
+                  <p className="text-xs text-ink-muted font-medium">Completed Quizzes</p>
+                  <p className="font-mono tabular-nums text-2xl font-semibold text-royal mt-1">
+                    {stats.count}
+                  </p>
+                </div>
+                <div className="bg-white border border-sand rounded-xl p-5">
+                  <p className="text-xs text-ink-muted font-medium">Average Accuracy</p>
+                  <p className="font-mono tabular-nums text-2xl font-semibold text-royal mt-1">
+                    {stats.count > 0 ? `${stats.average}%` : '—'}
+                  </p>
+                </div>
+                <div className="bg-white border border-sand rounded-xl p-5">
+                  <p className="text-xs text-ink-muted font-medium">Best Score</p>
+                  <p className="font-mono tabular-nums text-2xl font-semibold text-pine mt-1">
+                    {stats.count > 0 ? `${stats.best}%` : '—'}
+                  </p>
+                </div>
+                <div className="bg-white border border-sand rounded-xl p-5">
+                  <p className="text-xs text-ink-muted font-medium">Current Readiness</p>
+                  <p
+                    className={`text-base font-semibold mt-2 ${
+                      band?.tone === 'pine'
+                        ? 'text-pine'
+                        : band?.tone === 'crimson'
+                          ? 'text-crimson'
+                          : 'text-royal'
+                    }`}
+                  >
+                    {band ? band.label : 'Take 1st quiz'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Frequent Weak Spots */}
+              {frequentWeakSpots.length > 0 && (
+                <div className="bg-cream-soft/80 border border-sand rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <p className="text-xs font-semibold uppercase tracking-[0.1em] text-crimson">
+                      Suggested Verbs & Traps to Revisit
+                    </p>
+                    <p className="text-sm text-ink font-medium">
+                      {frequentWeakSpots.map(([verb, count]) => `${verb} (${count}×)`).join(' · ')}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => onNavigate('verbs')}
+                    className="text-sm font-semibold text-royal hover:text-crimson underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors"
+                  >
+                    Review in Verb Studio
+                  </button>
+                </div>
+              )}
+
+              {/* Topic Filter Dropdown */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <label className="text-xs font-semibold text-ink-muted flex items-center gap-2.5">
+                  <span>Filter by topic</span>
+                  <select
+                    value={historyFilter}
+                    onChange={(e) => setHistoryFilter(e.target.value)}
+                    className="px-3 py-2 rounded-lg border border-sand bg-white text-sm font-medium text-ink focus:border-royal transition-colors"
+                  >
+                    <option value="all">All topics ({ALL_QUIZ_TOPICS.length})</option>
+                    <optgroup label="Verb Section Quizzes (12)">
+                      {SECTION_QUIZZES.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.sectionNumber} · {t.title}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Mixed & TCF Skills (4)">
+                      {SKILL_QUIZZES.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.title}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                </label>
+
+                <span className="text-xs font-mono tabular-nums text-ink-muted">
+                  Showing {filteredHistory.length} {filteredHistory.length === 1 ? 'attempt' : 'attempts'}
+                </span>
+              </div>
+
+              {/* Attempts Table */}
+              {attemptsLoading ? (
+                <div className="h-48 bg-white border border-sand rounded-xl animate-pulse" />
+              ) : filteredHistory.length === 0 ? (
+                <div className="bg-white border border-sand rounded-xl p-10 text-center space-y-2">
+                  <p className="font-display text-xl text-royal">No quiz attempts recorded yet</p>
+                  <p className="text-sm text-ink-muted">
+                    Complete any practice topic to start building your progress log.
+                  </p>
+                  <button
+                    onClick={() => setSubTab('practice')}
+                    className="mt-2 px-4 py-2 rounded-lg bg-royal text-white text-sm font-semibold hover:bg-royal-dark transition-colors"
+                  >
+                    Go to Practice Topics
+                  </button>
+                </div>
+              ) : (
+                <div className="bg-white border border-sand rounded-xl overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="bg-cream-soft/70 border-b border-sand text-xs font-semibold text-ink-muted">
+                      <tr>
+                        <th className="px-5 py-3">Date</th>
+                        <th className="px-5 py-3">Topic</th>
+                        <th className="px-5 py-3">Score</th>
+                        <th className="px-5 py-3">Accuracy</th>
+                        <th className="px-5 py-3">Missed Focus</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-sand">
+                      {filteredHistory.map((row) => (
+                        <tr key={row.id} className="hover:bg-cream-soft/30">
+                          <td className="px-5 py-3.5 font-mono tabular-nums text-xs text-ink-muted whitespace-nowrap">
+                            {formatDate(row.createdAt)}
+                          </td>
+                          <td className="px-5 py-3.5 font-semibold text-ink">
+                            {row.topicTitle}
+                          </td>
+                          <td className="px-5 py-3.5 font-mono tabular-nums text-ink whitespace-nowrap">
+                            {row.score} / {row.totalQuestions}
+                          </td>
+                          <td
+                            className={`px-5 py-3.5 font-mono tabular-nums font-semibold whitespace-nowrap ${
+                              row.percentage >= 70
+                                ? 'text-pine'
+                                : row.percentage >= 50
+                                  ? 'text-royal'
+                                  : 'text-crimson'
+                            }`}
+                          >
+                            {row.percentage}%
+                          </td>
+                          <td className="px-5 py-3.5 text-xs text-ink-muted max-w-xs truncate">
+                            {row.weakVerbs?.length > 0
+                              ? row.weakVerbs.join(' · ')
+                              : 'Perfect run'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

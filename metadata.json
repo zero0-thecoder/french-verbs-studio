@@ -1,0 +1,7 @@
+{
+  "name": "Franco Flow",
+  "description": "Franco Flow is a dedicated TCF Canada (CLB 7+) French learning institute featuring structured weekly study modules, session PDF notes with Gemini-powered live practice quizzes, interactive verb studio, and account-linked quiz history.",
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

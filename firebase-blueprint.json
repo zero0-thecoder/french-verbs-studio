@@ -1,0 +1,225 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted allowlist entry granting instructor/admin privileges.",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "enum": ["admin"], "maxLength": 20 },
+        "email": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["role", "email", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private student or instructor account profile with membership tier.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "membershipStatus": { "type": "string", "enum": ["free", "pending", "paid"] },
+        "batchName": { "type": "string", "maxLength": 80 },
+        "adminNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "membershipStatus", "batchName", "adminNote", "createdAt", "updatedAt"]
+    },
+    "AccessRequest": {
+      "title": "AccessRequest",
+      "description": "Student request for paid course access awaiting manual instructor approval.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "studentEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "message": { "type": "string", "maxLength": 600 },
+        "paymentReference": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending", "approved", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "studentName", "studentEmail", "message", "paymentReference", "status", "createdAt", "updatedAt"]
+    },
+    "StudyModule": {
+      "title": "StudyModule",
+      "description": "Structured weekly TCF Canada study module header with customizable goals and pacing.",
+      "type": "object",
+      "properties": {
+        "weekNumber": { "type": "integer" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "skillFocus": { "type": "string", "enum": ["Grammar", "Vocabulary", "Listening", "Reading", "Writing", "Speaking", "Exam Strategy"] },
+        "description": { "type": "string", "maxLength": 500 },
+        "targetLevel": { "type": "string", "maxLength": 40 },
+        "estimatedHours": { "type": "string", "maxLength": 40 },
+        "objectives": { "type": "array" },
+        "instructorTip": { "type": "string", "maxLength": 400 },
+        "linkedVerbSectionId": { "type": "string", "maxLength": 80 },
+        "isCurrentWeek": { "type": "boolean" },
+        "order": { "type": "integer" },
+        "isPublished": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["weekNumber", "title", "skillFocus", "description", "order", "isPublished", "createdBy", "createdAt", "updatedAt"]
+    },
+    "LessonMeta": {
+      "title": "LessonMeta",
+      "description": "Public catalog outline for a study note or grammar guide.",
+      "type": "object",
+      "properties": {
+        "moduleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "weekNumber": { "type": "integer" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["Grammar", "Vocabulary", "Listening", "Reading", "Writing", "Speaking", "Exam Strategy"] },
+        "summary": { "type": "string", "maxLength": 400 },
+        "accessTier": { "type": "string", "enum": ["free", "paid"] },
+        "estimatedMinutes": { "type": "integer" },
+        "order": { "type": "integer" },
+        "isPublished": { "type": "boolean" },
+        "hasNotePdf": { "type": "boolean" },
+        "notePdfName": { "type": "string", "maxLength": 200 },
+        "notePdfSize": { "type": "integer" },
+        "notePdfChunks": { "type": "integer" },
+        "hasPracticePdf": { "type": "boolean" },
+        "practicePdfName": { "type": "string", "maxLength": 200 },
+        "practicePdfSize": { "type": "integer" },
+        "practicePdfChunks": { "type": "integer" },
+        "hasLiveQuiz": { "type": "boolean" },
+        "liveQuizCount": { "type": "integer" },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["moduleId", "weekNumber", "title", "category", "summary", "accessTier", "estimatedMinutes", "order", "isPublished", "createdBy", "createdAt", "updatedAt"]
+    },
+    "LessonContent": {
+      "title": "LessonContent",
+      "description": "Protected body content for a study note, gated by paid membership status.",
+      "type": "object",
+      "properties": {
+        "lessonId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accessTier": { "type": "string", "enum": ["free", "paid"] },
+        "isPublished": { "type": "boolean" },
+        "bodyMarkdown": { "type": "string", "maxLength": 25000 },
+        "keyRule": { "type": "string", "maxLength": 1000 },
+        "exampleFr": { "type": "string", "maxLength": 500 },
+        "exampleEn": { "type": "string", "maxLength": 500 },
+        "mistakeWrong": { "type": "string", "maxLength": 400 },
+        "mistakeRight": { "type": "string", "maxLength": 400 },
+        "mistakeWhy": { "type": "string", "maxLength": 800 },
+        "updatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["lessonId", "accessTier", "isPublished", "bodyMarkdown", "keyRule", "exampleFr", "exampleEn", "mistakeWrong", "mistakeRight", "mistakeWhy", "updatedBy", "updatedAt"]
+    },
+    "LessonQuiz": {
+      "title": "LessonQuiz",
+      "description": "Protected live practice quiz linked to a lesson note, converted from its practice-set PDF.",
+      "type": "object",
+      "properties": {
+        "lessonId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "accessTier": { "type": "string", "enum": ["free", "paid"] },
+        "isPublished": { "type": "boolean" },
+        "sourceFileName": { "type": "string", "maxLength": 200 },
+        "questions": { "type": "array" },
+        "updatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["lessonId", "title", "accessTier", "isPublished", "sourceFileName", "questions", "updatedBy", "updatedAt"]
+    },
+    "LessonPdfChunk": {
+      "title": "LessonPdfChunk",
+      "description": "Protected base64 chunk of an uploaded session note or practice-set PDF document.",
+      "type": "object",
+      "properties": {
+        "lessonId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["note", "practice"] },
+        "chunkIndex": { "type": "integer" },
+        "totalChunks": { "type": "integer" },
+        "data": { "type": "string", "minLength": 1, "maxLength": 750000 },
+        "accessTier": { "type": "string", "enum": ["free", "paid"] },
+        "isPublished": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["lessonId", "kind", "chunkIndex", "totalChunks", "data", "accessTier", "isPublished", "updatedBy", "updatedAt"]
+    },
+    "QuizAttempt": {
+      "title": "QuizAttempt",
+      "description": "Immutable quiz result linked to a student account.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "topicId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "topicTitle": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "score": { "type": "integer" },
+        "totalQuestions": { "type": "integer" },
+        "percentage": { "type": "integer" },
+        "weakVerbs": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "studentName", "topicId", "topicTitle", "score", "totalQuestions", "percentage", "weakVerbs", "createdAt"]
+    },
+    "VerbProgress": {
+      "title": "VerbProgress",
+      "description": "Compact per-user study progress tracking mastered verbs and completed lessons.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "masteredVerbs": { "type": "array" },
+        "completedLessons": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "masteredVerbs", "completedLessons", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Admin role allowlist."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Student and instructor profiles containing private email and membership status."
+    },
+    "/accessRequests/{uid}": {
+      "schema": { "$ref": "#/entities/AccessRequest" },
+      "description": "Paid access requests submitted by students awaiting manual approval."
+    },
+    "/modules/{moduleId}": {
+      "schema": { "$ref": "#/entities/StudyModule" },
+      "description": "Weekly TCF study module headers."
+    },
+    "/lessons/{lessonId}": {
+      "schema": { "$ref": "#/entities/LessonMeta" },
+      "description": "Public lesson catalog outlines."
+    },
+    "/lessonContents/{lessonId}": {
+      "schema": { "$ref": "#/entities/LessonContent" },
+      "description": "Protected lesson body content gated by paid approval or free preview."
+    },
+    "/lessonQuizzes/{lessonId}": {
+      "schema": { "$ref": "#/entities/LessonQuiz" },
+      "description": "Protected live practice quiz derived from the lesson practice-set PDF."
+    },
+    "/lessonAssets/{lessonId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/LessonPdfChunk" },
+      "description": "Protected chunked PDF data for session note and practice-set documents."
+    },
+    "/quizAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/QuizAttempt" },
+      "description": "Immutable quiz attempt history owned by each student."
+    },
+    "/verbProgress/{uid}": {
+      "schema": { "$ref": "#/entities/VerbProgress" },
+      "description": "Synced verb mastery and completed lesson IDs per student."
+    }
+  }
+}
