@@ -50,12 +50,21 @@ function PdfPageCanvas({ pdfDoc, pageNumber, containerWidth, zoom }) {
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
         ctx.setTransform(outputScale, 0, 0, outputScale, 0, 0);
-        ctx.clearRect(0, 0, viewport.width, viewport.height);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, viewport.width, viewport.height);
 
-        renderTask = page.render({
+        const renderParams = {
+          canvas,
           canvasContext: ctx,
           viewport,
-        });
+          intent: 'print',
+          background: '#ffffff',
+        };
+        if (pdfjsLib.AnnotationMode?.ENABLE !== undefined) {
+          renderParams.annotationMode = pdfjsLib.AnnotationMode.ENABLE;
+        }
+
+        renderTask = page.render(renderParams);
         await renderTask.promise;
       } catch (err) {
         if (err?.name !== 'RenderingCancelledException') {
@@ -157,11 +166,25 @@ export function PdfViewerCard({
         createdUrl = nextUrl;
         setBlobUrl(nextUrl);
 
-        // Pass a copy because pdf.js transfers the buffer to its worker
-        loadingTask = pdfjsLib.getDocument({ data: bytes.slice() });
+        // Pass a copy because pdf.js transfers the buffer to its worker.
+        // Include bundled cMaps, standard fonts, ICC profiles, and WASM decoders
+        // so embedded logos, CMYK/ICC images, and watermarks render accurately.
+        loadingTask = pdfjsLib.getDocument({
+          data: bytes.slice(),
+          cMapUrl: '/pdfjs/cmaps/',
+          cMapPacked: true,
+          standardFontDataUrl: '/pdfjs/standard_fonts/',
+          iccUrl: '/pdfjs/iccs/',
+          wasmUrl: '/pdfjs/wasm/',
+          useSystemFonts: true,
+        });
         const docInstance = await loadingTask.promise;
         if (!active) {
-          await docInstance.destroy();
+          if (typeof docInstance?.destroy === 'function') {
+            await docInstance.destroy();
+          } else if (typeof docInstance?.cleanup === 'function') {
+            await docInstance.cleanup();
+          }
           return;
         }
         loadedDoc = docInstance;
@@ -183,11 +206,11 @@ export function PdfViewerCard({
 
     return () => {
       active = false;
-      if (loadingTask) {
-        loadingTask.destroy().catch(() => {});
+      if (loadedDoc && typeof loadedDoc.cleanup === 'function') {
+        Promise.resolve(loadedDoc.cleanup()).catch(() => {});
       }
-      if (loadedDoc) {
-        loadedDoc.destroy().catch(() => {});
+      if (loadingTask && typeof loadingTask.destroy === 'function') {
+        Promise.resolve(loadingTask.destroy()).catch(() => {});
       }
       if (createdUrl) {
         URL.revokeObjectURL(createdUrl);

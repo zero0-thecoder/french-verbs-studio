@@ -1229,6 +1229,7 @@ export function InstructorView({ modules, lessons, onCatalogChanged }) {
                   setLessonForm({
                     ...EMPTY_LESSON,
                     moduleId: modules[0]?.id || '',
+                    category: modules[0]?.skillFocus || 'Grammar',
                     order: lessons.length + 1,
                   });
                   setPreviewMode(false);
@@ -1327,7 +1328,17 @@ export function InstructorView({ modules, lessons, onCatalogChanged }) {
                   Topic / Unit
                   <select
                     value={lessonForm.moduleId}
-                    onChange={(e) => setLessonForm({ ...lessonForm, moduleId: e.target.value })}
+                    onChange={(e) => {
+                      const nextModuleId = e.target.value;
+                      const matchedMod = modules.find((m) => m.id === nextModuleId);
+                      setLessonForm((prev) => ({
+                        ...prev,
+                        moduleId: nextModuleId,
+                        ...(!prev.id && matchedMod?.skillFocus
+                          ? { category: matchedMod.skillFocus }
+                          : {}),
+                      }));
+                    }}
                     className="w-full px-3 py-2 rounded-lg border border-sand bg-cream/30 text-sm focus:border-royal"
                   >
                     {modules.length === 0 ? (
