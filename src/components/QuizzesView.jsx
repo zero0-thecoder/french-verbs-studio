@@ -340,12 +340,17 @@ export function QuizzesView({
                       {activeTopic.questions[quizIndex].prompt}
                     </h2>
                     <button
-                      onClick={() =>
+                      type="button"
+                      onClick={() => {
+                        const q = activeTopic.questions[quizIndex];
                         speakFrench(
-                          activeTopic.questions[quizIndex].prompt.replace(/______/g, '...')
-                        )
-                      }
-                      aria-label="Listen to question"
+                          selectedOption !== null
+                            ? q.correct
+                            : String(q.prompt || '').replace(/_{2,}/g, ' ... ')
+                        );
+                      }}
+                      aria-label={selectedOption !== null ? 'Listen to answer' : 'Listen to question'}
+                      title={selectedOption !== null ? 'Listen to answer' : 'Listen to question'}
                       className="p-2 rounded-lg text-royal hover:bg-royal-soft transition-colors shrink-0"
                     >
                       <Volume2 className="w-4 h-4" />
@@ -391,10 +396,22 @@ export function QuizzesView({
 
                 {selectedOption !== null && (
                   <div className="bg-cream-soft/80 border border-sand rounded-xl p-5 space-y-4 ff-fade-in">
-                    <p className="text-sm text-ink leading-relaxed">
-                      <strong className="font-semibold text-royal">Explanation: </strong>
-                      {activeTopic.questions[quizIndex].explanation}
-                    </p>
+                    <div className="flex items-start justify-between gap-3">
+                      <p className="text-sm text-ink leading-relaxed">
+                        <strong className="font-semibold text-royal">Explanation: </strong>
+                        {activeTopic.questions[quizIndex].explanation}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => speakFrench(activeTopic.questions[quizIndex].correct)}
+                        aria-label="Listen to correct answer"
+                        title="Listen to answer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold text-royal hover:bg-white transition-colors shrink-0"
+                      >
+                        <Volume2 className="w-3.5 h-3.5" />
+                        Answer
+                      </button>
+                    </div>
                     <button
                       onClick={handleNextQuestion}
                       className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-lg bg-royal text-white text-sm font-semibold hover:bg-royal-dark transition-colors"

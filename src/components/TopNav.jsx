@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Menu, X, LogOut, UserCheck, Clock, Shield } from 'lucide-react';
+import { Menu, X, LogOut, UserCheck, Clock, Shield, Moon, Sun } from 'lucide-react';
 import { FrancoFlowSeal } from './BrandMark';
 import { useAuth } from '../context/AuthContext';
 
@@ -7,7 +7,27 @@ export function TopNav({ activeView, onNavigate }) {
   const { user, profile, isAdmin, isPaid, signInWithGoogle, signOutUser, authReady } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [isDark, setIsDark] = useState(() => {
+    try {
+      return document.documentElement.classList.contains('dark');
+    } catch {
+      return false;
+    }
+  });
   const accountRef = useRef(null);
+
+  const toggleTheme = () => {
+    setIsDark((prev) => {
+      const next = !prev;
+      document.documentElement.classList.toggle('dark', next);
+      try {
+        localStorage.setItem('ff_theme', next ? 'dark' : 'light');
+      } catch {
+        // Ignore storage errors in restricted contexts
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     const onDocClick = (e) => {
@@ -87,8 +107,18 @@ export function TopNav({ activeView, onNavigate }) {
           })}
         </nav>
 
-        {/* Zone 3: Single primary action */}
+        {/* Zone 3: Theme toggle + primary action */}
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={isDark ? 'Switch to light mode' : 'Switch to night mode'}
+            title={isDark ? 'Light mode' : 'Night mode'}
+            className="p-2 rounded-lg border border-sand bg-white text-royal hover:border-royal transition-colors shrink-0"
+          >
+            {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+
           {!authReady ? (
             <div className="w-20 h-9 rounded-lg bg-cream-deep animate-pulse" />
           ) : user ? (

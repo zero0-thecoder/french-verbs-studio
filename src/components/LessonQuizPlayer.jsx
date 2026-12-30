@@ -32,22 +32,113 @@ function stripDiacritics(str) {
     .replace(/[\u0300-\u036f]/g, '');
 }
 
-function evaluateFillAnswer(userInput, question) {
-  const normUser = normalizeAnswer(userInput);
-  if (!normUser) return { checked: false, correct: false, accentSlip: false };
+const HAS_CONNECTOR_DASH_RE = /[-‐‑‒–—−]/;
+const CONNECTOR_DASH_RE = /[-‐‑‒–—−]+/g;
+const MAX_CONNECTOR_GRACE = 2;
 
-  const candidates = [question.correct, ...(Array.isArray(question.acceptedAnswers) ? question.acceptedAnswers : [])]
+function normalizeConnectorKey(str, { removeHyphen = false } = {}) {
+  const base = normalizeAnswer(str).replace(/\s*'\s*/g, "'");
+  const adjusted = removeHyphen
+    ? base.replace(CONNECTOR_DASH_RE, '')
+    : base.replace(CONNECTOR_DASH_RE, ' ');
+  return adjusted.replace(/\s+/g, ' ').trim();
+}
+
+function isConnectorOnlySlip(normUser, candidates) {
+  return candidates.some((candidate) => {
+    const normCand = normalizeAnswer(candidate);
+    if (normUser === normCand) return false;
+
+    const candHasHyphen = HAS_CONNECTOR_DASH_RE.test(normCand);
+    const userHasHyphen = HAS_CONNECTOR_DASH_RE.test(normUser);
+    const candHasApostrophe = normCand.includes("'");
+    if (!candHasHyphen && !userHasHyphen && !candHasApostrophe) return false;
+
+    // Missing/swapped hyphen replaced with space, or extra space around apostrophe
+    if (normalizeConnectorKey(normUser) === normalizeConnectorKey(normCand)) {
+      return true;
+    }
+    // Missing hyphen with words joined (e.g., "peutetre" vs "peut-etre")
+    if (
+      (candHasHyphen || userHasHyphen) &&
+      normalizeConnectorKey(normUser, { removeHyphen: true }) ===
+        normalizeConnectorKey(normCand, { removeHyphen: true })
+    ) {
+      return true;
+    }
+    // Missing apostrophe replaced with space (e.g., "d accord" vs "d'accord")
+    if (candHasApostrophe) {
+      const noAposUser = normalizeConnectorKey(normUser)
+        .replace(/'/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const noAposCand = normalizeConnectorKey(normCand)
+        .replace(/'/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (noAposUser === noAposCand) {
+        return true;
+      }
+    }
+    return false;
+  });
+}
+
+function evaluateFillAnswer(userInput, question, priorConnectorSlips = 0) {
+  const normUser = normalizeAnswer(userInput);
+  if (!normUser) {
+    return {
+      checked: false,
+      correct: false,
+      accentSlip: false,
+      connectorSlip: false,
+      connectorPenalized: false,
+      connectorStrike: priorConnectorSlips,
+    };
+  }
+
+  const candidates = [
+    question.correct,
+    ...(Array.isArray(question.acceptedAnswers) ? question.acceptedAnswers : []),
+  ]
     .map((c) => String(c || '').trim())
     .filter(Boolean);
 
   const exactMatch = candidates.some((c) => normalizeAnswer(c) === normUser);
   if (exactMatch) {
-    return { checked: true, correct: true, accentSlip: false };
+    return {
+      checked: true,
+      correct: true,
+      accentSlip: false,
+      connectorSlip: false,
+      connectorPenalized: false,
+      connectorStrike: priorConnectorSlips,
+    };
+  }
+
+  if (isConnectorOnlySlip(normUser, candidates)) {
+    const nextStrike = priorConnectorSlips + 1;
+    const withinGrace = nextStrike <= MAX_CONNECTOR_GRACE;
+    return {
+      checked: true,
+      correct: withinGrace,
+      accentSlip: false,
+      connectorSlip: true,
+      connectorPenalized: !withinGrace,
+      connectorStrike: nextStrike,
+    };
   }
 
   const strippedUser = stripDiacritics(normUser);
   const accentSlip = candidates.some((c) => stripDiacritics(c) === strippedUser);
-  return { checked: true, correct: false, accentSlip };
+  return {
+    checked: true,
+    correct: false,
+    accentSlip,
+    connectorSlip: false,
+    connectorPenalized: false,
+    connectorStrike: priorConnectorSlips,
+  };
 }
 
 function isFillQuestion(q) {
@@ -72,7 +163,8 @@ export function LessonQuizPlayer({
   const [quizIndex, setQuizIndex] = useState(0);
   const [selectedOption, setSelectedOption] = useState(null);
   const [typedAnswer, setTypedAnswer] = useState('');
-  const [fillResult, setFillResult] = useState(null); // { checked, correct, accentSlip }
+  const [fillResult, setFillResult] = useState(null); // { checked, correct, accentSlip, connectorSlip, connectorPenalized, connectorStrike }
+  const [connectorSlipCount, setConnectorSlipCount] = useState(0);
   const [score, setScore] = useState(0);
   const [missedFocus, setMissedFocus] = useState([]);
   const [quizDone, setQuizDone] = useState(false);
@@ -115,6 +207,7 @@ export function LessonQuizPlayer({
     setSelectedOption(null);
     setTypedAnswer('');
     setFillResult(null);
+    setConnectorSlipCount(0);
     setScore(0);
     setMissedFocus([]);
     setQuizDone(false);
@@ -139,8 +232,11 @@ export function LessonQuizPlayer({
     if (fillResult) return;
     const trimmed = typedAnswer.trim();
     if (!trimmed) return;
-    const res = evaluateFillAnswer(trimmed, current);
+    const res = evaluateFillAnswer(trimmed, current, connectorSlipCount);
     setFillResult(res);
+    if (res.connectorSlip) {
+      setConnectorSlipCount(res.connectorStrike);
+    }
     if (res.correct) {
       setScore((s) => s + 1);
     } else if (current.focus) {
@@ -224,7 +320,9 @@ export function LessonQuizPlayer({
                 className={`inline-block min-w-[5.5rem] mx-1 px-2 py-0.5 text-center border-b-2 rounded-t-md font-sans text-lg sm:text-xl align-baseline transition-colors ${
                   answered
                     ? isCorrect
-                      ? 'border-pine text-pine bg-pine-soft/60'
+                      ? fillResult?.connectorSlip
+                        ? 'border-amber-500 text-amber-800 bg-amber-50'
+                        : 'border-pine text-pine bg-pine-soft/60'
                       : 'border-crimson text-crimson-dark bg-crimson-soft/60'
                     : 'border-royal text-royal bg-royal-soft/40'
                 }`}
@@ -313,10 +411,8 @@ export function LessonQuizPlayer({
     );
   }
 
-  const audioSentence = String(current.prompt || '').replace(
-    /_{2,}/g,
-    answered ? current.correct : ' ... '
-  );
+  const questionAudio = String(current.prompt || '').replace(/_{2,}/g, ' ... ');
+  const answerAudio = String(current.correct || '').trim();
 
   return (
     <div className="border border-sand rounded-2xl bg-white overflow-hidden">
@@ -369,8 +465,9 @@ export function LessonQuizPlayer({
           </div>
           <button
             type="button"
-            onClick={() => speakFrench(audioSentence)}
-            aria-label="Read sentence aloud in French"
+            onClick={() => speakFrench(answered ? answerAudio : questionAudio)}
+            aria-label={answered ? 'Listen to answer in French' : 'Read question aloud in French'}
+            title={answered ? 'Listen to answer' : 'Listen to question'}
             className="p-2 rounded-lg text-royal hover:bg-cream-soft transition-colors shrink-0"
           >
             <Volume2 className="w-5 h-5" />
@@ -403,7 +500,9 @@ export function LessonQuizPlayer({
                 className={`flex-1 px-4 py-3 rounded-xl border text-base focus:outline-none transition-colors ${
                   answered
                     ? isCorrect
-                      ? 'border-pine bg-pine-soft/40 text-pine font-semibold'
+                      ? fillResult?.connectorSlip
+                        ? 'border-amber-400 bg-amber-50/70 text-amber-900 font-semibold'
+                        : 'border-pine bg-pine-soft/40 text-pine font-semibold'
                       : 'border-crimson bg-crimson-soft/40 text-crimson-dark'
                     : 'border-sand bg-cream/25 text-ink focus:border-royal'
                 }`}
@@ -478,17 +577,63 @@ export function LessonQuizPlayer({
             <div
               className={`rounded-xl p-4 border text-sm leading-relaxed ${
                 isCorrect
-                  ? 'bg-pine-soft/50 border-pine/30 text-ink'
+                  ? fillResult?.connectorSlip
+                    ? 'bg-amber-50 border-amber-300 text-ink'
+                    : 'bg-pine-soft/50 border-pine/30 text-ink'
                   : 'bg-crimson-soft/45 border-crimson/25 text-ink'
               }`}
             >
-              <p className={`font-semibold mb-1 ${isCorrect ? 'text-pine' : 'text-crimson-dark'}`}>
-                {isCorrect
-                  ? 'Correct!'
-                  : currentIsFill && fillResult?.accentSlip
-                    ? `Almost — check the French accent! Expected: ${current.correct}`
-                    : `Correct answer: ${current.correct}`}
-              </p>
+              <div className="flex items-start justify-between gap-2 mb-1">
+                <p
+                  className={`font-semibold ${
+                    isCorrect
+                      ? fillResult?.connectorSlip
+                        ? 'text-amber-800'
+                        : 'text-pine'
+                      : 'text-crimson-dark'
+                  }`}
+                >
+                  {isCorrect
+                    ? fillResult?.connectorSlip
+                      ? `Almost — watch the hyphen/connector! (Marked correct · warning ${fillResult.connectorStrike} of ${MAX_CONNECTOR_GRACE})`
+                      : 'Correct!'
+                    : currentIsFill && fillResult?.connectorPenalized
+                      ? `Incorrect — hyphen/connector missed (${fillResult.connectorStrike}× in this quiz)`
+                      : currentIsFill && fillResult?.accentSlip
+                        ? `Almost — check the French accent! Expected: ${current.correct}`
+                        : `Correct answer: ${current.correct}`}
+                </p>
+                {answerAudio && (
+                  <button
+                    type="button"
+                    onClick={() => speakFrench(answerAudio)}
+                    aria-label="Listen to answer in French"
+                    title="Listen to answer"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-semibold text-royal hover:bg-white/80 transition-colors shrink-0"
+                  >
+                    <Volume2 className="w-3.5 h-3.5" />
+                    Listen
+                  </button>
+                )}
+              </div>
+              {currentIsFill && fillResult?.connectorSlip && !fillResult?.connectorPenalized && (
+                <p className="text-xs text-amber-900 mb-1.5">
+                  Expected exact form: <span className="font-semibold">{current.correct}</span>.{' '}
+                  {fillResult.connectorStrike < MAX_CONNECTOR_GRACE
+                    ? 'You have 1 grace warning left for hyphens/connectors in this quiz; starting on the 3rd miss, it will be marked incorrect.'
+                    : 'That was your last grace warning (2 of 2) — the next missing hyphen or connector in this quiz will be marked incorrect.'}
+                </p>
+              )}
+              {currentIsFill && fillResult?.connectorPenalized && (
+                <p className="text-xs text-crimson-dark mb-1.5">
+                  Expected exact form: <span className="font-semibold">{current.correct}</span>. You
+                  already received {MAX_CONNECTOR_GRACE} &ldquo;Almost&rdquo; grace warnings for
+                  missing hyphens or connectors in this quiz, so this 3rd+ miss is marked incorrect.
+                  Remember to include French connectors (like hyphens in <em>est-ce</em>,{' '}
+                  <em>peut-être</em>, and apostrophes in <em>d&apos;accord</em>, <em>j&apos;ai</em>
+                  ).
+                </p>
+              )}
               {currentIsFill &&
                 Array.isArray(current.acceptedAnswers) &&
                 current.acceptedAnswers.length > 0 && (

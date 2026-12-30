@@ -3,10 +3,11 @@ import { VERB_SECTIONS_B } from './verbsPartB.js';
 
 // Helper for French TTS pronunciation using Web Speech API
 export const speakFrench = (text) => {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  const cleanText = String(text ?? '').trim();
+  if (!cleanText || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   try {
     window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
+    const utterance = new SpeechSynthesisUtterance(cleanText);
     utterance.lang = 'fr-FR';
     utterance.rate = 0.88;
     window.speechSynthesis.speak(utterance);

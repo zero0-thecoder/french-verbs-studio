@@ -3,9 +3,57 @@
 @tailwind utilities;
 
 @layer base {
+  :root {
+    --ff-cream: 250 246 238;
+    --ff-cream-soft: 244 238 226;
+    --ff-cream-deep: 234 225 208;
+    --ff-sand: 226 216 199;
+    --ff-sand-strong: 206 193 172;
+    --ff-royal: 20 53 138;
+    --ff-royal-dark: 14 38 102;
+    --ff-royal-soft: 235 240 250;
+    --ff-royal-text: 20 53 138;
+    --ff-crimson: 214 31 52;
+    --ff-crimson-dark: 176 23 41;
+    --ff-crimson-soft: 252 235 237;
+    --ff-crimson-text: 214 31 52;
+    --ff-pine: 15 110 86;
+    --ff-pine-soft: 232 244 240;
+    --ff-pine-text: 15 110 86;
+    --ff-ink: 23 32 56;
+    --ff-ink-muted: 83 93 115;
+    --ff-ink-subtle: 117 126 145;
+    --ff-card: 255 255 255;
+    color-scheme: light;
+  }
+
+  html.dark {
+    --ff-cream: 12 19 34;
+    --ff-cream-soft: 17 26 44;
+    --ff-cream-deep: 25 36 59;
+    --ff-sand: 42 56 82;
+    --ff-sand-strong: 64 82 115;
+    --ff-royal: 28 69 170;
+    --ff-royal-dark: 20 50 130;
+    --ff-royal-soft: 24 42 79;
+    --ff-royal-text: 146 181 255;
+    --ff-crimson: 206 42 64;
+    --ff-crimson-dark: 255 142 156;
+    --ff-crimson-soft: 60 24 34;
+    --ff-crimson-text: 255 122 140;
+    --ff-pine: 17 120 93;
+    --ff-pine-soft: 16 51 44;
+    --ff-pine-text: 90 216 182;
+    --ff-ink: 238 242 250;
+    --ff-ink-muted: 168 180 204;
+    --ff-ink-subtle: 132 146 174;
+    --ff-card: 20 30 50;
+    color-scheme: dark;
+  }
+
   html {
-    background-color: #faf6ee;
-    color: #172038;
+    background-color: rgb(var(--ff-cream));
+    color: rgb(var(--ff-ink));
     font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
     scroll-behavior: smooth;
     -webkit-font-smoothing: antialiased;
@@ -15,8 +63,9 @@
   body {
     margin: 0;
     min-height: 100svh;
-    background-color: #faf6ee;
-    color: #172038;
+    background-color: rgb(var(--ff-cream));
+    color: rgb(var(--ff-ink));
+    transition: background-color 180ms ease, color 180ms ease;
   }
 
   h1,
@@ -30,9 +79,101 @@
   input:focus-visible,
   textarea:focus-visible,
   select:focus-visible {
-    outline: 2px solid #14358a;
+    outline: 2px solid rgb(var(--ff-royal-text));
     outline-offset: 2px;
   }
+
+  html.dark select option {
+    background-color: #141e32;
+    color: #eef2fa;
+  }
+}
+
+/* Night mode surface and readable accent adaptations */
+html.dark .bg-white {
+  background-color: rgb(var(--ff-card));
+}
+
+html.dark .bg-white\/95 {
+  background-color: rgb(var(--ff-card) / 0.95);
+}
+
+html.dark .bg-white\/90 {
+  background-color: rgb(var(--ff-card) / 0.9);
+}
+
+html.dark .bg-white\/80 {
+  background-color: rgb(var(--ff-card) / 0.8);
+}
+
+html.dark .hover\:bg-white:hover {
+  background-color: rgb(var(--ff-cream-deep));
+}
+
+html.dark .hover\:bg-white\/80:hover {
+  background-color: rgb(var(--ff-cream-deep) / 0.85);
+}
+
+html.dark .border-white\/70 {
+  border-color: rgb(var(--ff-sand));
+}
+
+html.dark .text-royal,
+html.dark .hover\:text-royal:hover,
+html.dark .group:hover .group-hover\:text-royal {
+  color: rgb(var(--ff-royal-text));
+}
+
+html.dark .text-royal\/90 {
+  color: rgb(var(--ff-royal-text) / 0.9);
+}
+
+html.dark .text-royal-dark {
+  color: rgb(var(--ff-royal-text));
+}
+
+/* Preserve crisp high-contrast light buttons on dark royal hero banners */
+html.dark a.bg-cream.text-royal-dark,
+html.dark button.bg-cream.text-royal-dark {
+  background-color: #eef2fa;
+  color: #10255d;
+}
+
+html.dark a.bg-cream.text-royal-dark:hover,
+html.dark button.bg-cream.text-royal-dark:hover {
+  background-color: #ffffff;
+}
+
+html.dark .text-pine,
+html.dark .hover\:text-pine:hover {
+  color: rgb(var(--ff-pine-text));
+}
+
+html.dark .text-crimson,
+html.dark .hover\:text-crimson:hover {
+  color: rgb(var(--ff-crimson-text));
+}
+
+/* Warm dark-amber styling for quiz connector grace warnings */
+html.dark .bg-amber-50,
+html.dark .bg-amber-50\/70 {
+  background-color: rgba(120, 74, 14, 0.28);
+}
+
+html.dark .border-amber-300,
+html.dark .border-amber-400,
+html.dark .border-amber-500 {
+  border-color: rgba(245, 180, 70, 0.55);
+}
+
+html.dark .text-amber-800,
+html.dark .text-amber-900 {
+  color: #fcd387;
+}
+
+/* Keep rendered PDF document pages faithful white paper */
+html.dark [data-pdf-page] {
+  background-color: #ffffff;
 }
 
 .tabular-nums {
