@@ -157,7 +157,7 @@ export function LessonQuizPlayer({
   onAttemptSaved,
   onBackToNotes,
 }) {
-  const { user, profile, signInWithGoogle } = useAuth();
+  const { user, profile, openAuthModal } = useAuth();
   const inputRef = useRef(null);
 
   const [quizIndex, setQuizIndex] = useState(0);
@@ -373,10 +373,10 @@ export function LessonQuizPlayer({
           {!user ? (
             <button
               type="button"
-              onClick={signInWithGoogle}
+              onClick={() => openAuthModal('signin')}
               className="text-royal font-semibold underline underline-offset-4 hover:text-crimson"
             >
-              Sign in with Google to save scores to your account history
+              Sign in or create a free account to save scores to your history
             </button>
           ) : saving ? (
             'Saving score to your history...'

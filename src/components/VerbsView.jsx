@@ -32,7 +32,7 @@ function formatPronounPair(key, label, value) {
 }
 
 export function VerbsView({ onStartSectionQuiz }) {
-  const { user, masteredVerbs, toggleVerbMastered, signInWithGoogle } = useAuth();
+  const { user, masteredVerbs, toggleVerbMastered, openAuthModal } = useAuth();
   const [activeSectionId, setActiveSectionId] = useState(VERB_SECTIONS[0].id);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedVerbEntry, setSelectedVerbEntry] = useState(null); // { verb, sectionTitle }
@@ -99,10 +99,10 @@ export function VerbsView({ onStartSectionQuiz }) {
           </span>
           {!user && (
             <button
-              onClick={signInWithGoogle}
+              onClick={() => openAuthModal('signin')}
               className="text-xs text-royal underline underline-offset-4 hover:text-crimson transition-colors"
             >
-              Sign in to sync your checkmarks across devices
+              Sign in to save your verb progress across devices
             </button>
           )}
         </div>

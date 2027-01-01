@@ -1112,7 +1112,7 @@ export function InstructorView({ modules, lessons, onCatalogChanged }) {
             <div className="bg-white border border-sand rounded-xl p-10 text-center space-y-2">
               <p className="font-display text-xl text-royal">No students found</p>
               <p className="text-sm text-ink-muted">
-                Students appear here automatically once they sign in with Google.
+                Students appear here automatically once they verify their account and sign in.
               </p>
             </div>
           ) : (

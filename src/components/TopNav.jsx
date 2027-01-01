@@ -4,7 +4,7 @@ import { FrancoFlowSeal } from './BrandMark';
 import { useAuth } from '../context/AuthContext';
 
 export function TopNav({ activeView, onNavigate }) {
-  const { user, profile, isAdmin, isPaid, signInWithGoogle, signOutUser, authReady } = useAuth();
+  const { user, profile, isAdmin, isPaid, openAuthModal, signOutUser, authReady } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [isDark, setIsDark] = useState(() => {
@@ -203,7 +203,7 @@ export function TopNav({ activeView, onNavigate }) {
             </div>
           ) : (
             <button
-              onClick={signInWithGoogle}
+              onClick={() => openAuthModal('signin')}
               className="px-4 py-2 rounded-lg bg-royal text-white text-sm font-semibold hover:bg-royal-dark transition-colors whitespace-nowrap shrink-0"
             >
               Sign In

@@ -24,7 +24,7 @@ import {
 } from '../data/instructorProfile';
 
 export function HomeView({ onNavigate, lessonStats, quizStats }) {
-  const { user, profile, isAdmin, isPaid, masteredVerbs, completedLessons, signInWithGoogle } =
+  const { user, profile, isAdmin, isPaid, masteredVerbs, completedLessons, openAuthModal } =
     useAuth();
 
   const [activeResultIdx, setActiveResultIdx] = useState(0);
@@ -264,10 +264,10 @@ export function HomeView({ onNavigate, lessonStats, quizStats }) {
           <div className="flex lg:justify-end">
             {!user ? (
               <button
-                onClick={signInWithGoogle}
+                onClick={() => openAuthModal('signin')}
                 className="text-xs font-semibold text-royal underline underline-offset-4 hover:text-crimson transition-colors text-left lg:text-right"
               >
-                Sign in with Google to save scores &amp; request paid notes
+                Sign in or create account to save scores &amp; unlock paid notes
               </button>
             ) : (
               <button
@@ -374,7 +374,7 @@ export function HomeView({ onNavigate, lessonStats, quizStats }) {
                 <ArrowRight className="w-4 h-4" />
               </a>
               <button
-                onClick={() => (user ? onNavigate('notes') : signInWithGoogle())}
+                onClick={() => (user ? onNavigate('notes') : openAuthModal('signin'))}
                 className="w-full px-5 py-3 rounded-lg border border-white/25 text-white text-sm font-semibold hover:bg-white/10 transition-colors"
               >
                 {user ? 'Open Study Notes & Access Status' : 'Sign In to Request Paid Notes'}

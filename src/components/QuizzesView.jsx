@@ -43,7 +43,7 @@ export function QuizzesView({
   initialTopicId,
   onConsumeInitialTopic,
 }) {
-  const { user, profile, masteredVerbs, signInWithGoogle } = useAuth();
+  const { user, profile, masteredVerbs, openAuthModal } = useAuth();
   const [subTab, setSubTab] = useState('practice'); // 'practice' | 'history'
   const [practiceGroup, setPracticeGroup] = useState('sections'); // 'sections' | 'skills'
   const [activeTopic, setActiveTopic] = useState(null);
@@ -263,7 +263,15 @@ export function QuizzesView({
                     : savedFlag
                       ? 'Saved to your Score History.'
                       : !user
-                        ? 'Sign in with Google to track your progress and weak topics across sessions.'
+                        ? (
+                          <button
+                            type="button"
+                            onClick={() => openAuthModal('signin')}
+                            className="text-royal font-semibold underline underline-offset-4 hover:text-crimson transition-colors"
+                          >
+                            Sign in or create a free account to save your progress and weak topics
+                          </button>
+                        )
                         : saveError
                           ? saveError
                           : ''}
@@ -586,10 +594,10 @@ export function QuizzesView({
                 track your climb toward CLB 7+.
               </p>
               <button
-                onClick={signInWithGoogle}
+                onClick={() => openAuthModal('signin')}
                 className="px-5 py-2.5 rounded-lg bg-royal text-white text-sm font-semibold hover:bg-royal-dark transition-colors"
               >
-                Sign In with Google
+                Sign In or Create Account
               </button>
             </div>
           ) : (

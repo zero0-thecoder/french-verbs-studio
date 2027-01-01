@@ -1,5 +1,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+} from 'firebase/auth';
 import {
   doc,
   getDoc,
@@ -9,8 +18,54 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { ADMIN_EMAIL, auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
+import { AuthModal } from '../components/AuthModal';
 
 const AuthContext = createContext(null);
+
+function isUnverifiedPasswordUser(firebaseUser) {
+  if (!firebaseUser || firebaseUser.emailVerified) return false;
+  return (
+    Array.isArray(firebaseUser.providerData) &&
+    firebaseUser.providerData.some((provider) => provider.providerId === 'password')
+  );
+}
+
+function formatAuthError(err) {
+  const code = err?.code || '';
+  if (code === 'auth/unauthorized-domain') {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    return `Sign-in is not yet authorized for "${host}". Add this domain in Firebase Console → Authentication → Settings → Authorized domains.`;
+  }
+  if (code === 'auth/email-already-in-use') {
+    return 'An account with this email already exists. Try signing in or resetting your password.';
+  }
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found'
+  ) {
+    return 'Incorrect email or password. Please check your details and try again.';
+  }
+  if (code === 'auth/weak-password') {
+    return 'Please choose a stronger password (at least 6 characters).';
+  }
+  if (code === 'auth/invalid-email') {
+    return 'Please enter a valid email address.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Too many attempts. Please wait a minute and try again.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'Email/Password sign-in is not enabled yet in Firebase Console → Authentication → Sign-in method.';
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Pop-up was blocked by your browser. Please allow pop-ups or use Email & Password instead.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Network error. Please check your internet connection and try again.';
+  }
+  return err?.message || 'Sign-in failed. Please try again.';
+}
 
 export function AuthProvider({ children }) {
   const [authReady, setAuthReady] = useState(false);
@@ -22,6 +77,32 @@ export function AuthProvider({ children }) {
   const [completedLessons, setCompletedLessons] = useState([]);
   const [authError, setAuthError] = useState('');
   const [profileLoading, setProfileLoading] = useState(false);
+
+  // Unified Sign In / Sign Up / Verification modal state
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalTab, setAuthModalTab] = useState('signin'); // 'signin' | 'signup' | 'verify' | 'forgot'
+  const [authModalNotice, setAuthModalNotice] = useState('');
+  const [authModalPrefillEmail, setAuthModalPrefillEmail] = useState('');
+  const [pendingVerificationEmail, setPendingVerificationEmail] = useState('');
+
+  const openAuthModal = useCallback(
+    (tab = 'signin', notice = '') => {
+      setAuthError('');
+      setAuthModalNotice(notice);
+      if (pendingVerificationEmail && tab === 'signin' && !notice) {
+        setAuthModalTab('verify');
+      } else {
+        setAuthModalTab(tab);
+      }
+      setAuthModalOpen(true);
+    },
+    [pendingVerificationEmail]
+  );
+
+  const closeAuthModal = useCallback(() => {
+    setAuthModalOpen(false);
+    setAuthModalNotice('');
+  }, []);
 
   const loadAccountData = useCallback(async (firebaseUser) => {
     if (!firebaseUser) {
@@ -118,6 +199,16 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
+      // Keep unverified email/password accounts strictly out of signed-in app state & Firestore
+      if (isUnverifiedPasswordUser(firebaseUser)) {
+        setPendingVerificationEmail(firebaseUser.email || '');
+        setUser(null);
+        await loadAccountData(null);
+        setAuthReady(true);
+        return;
+      }
+
+      setPendingVerificationEmail('');
       setUser(firebaseUser);
       await loadAccountData(firebaseUser);
       setAuthReady(true);
@@ -129,15 +220,125 @@ export function AuthProvider({ children }) {
     setAuthError('');
     try {
       await signInWithPopup(auth, googleProvider);
+      setAuthModalOpen(false);
+      setAuthModalNotice('');
     } catch (err) {
-      if (err?.code !== 'auth/popup-closed-by-user') {
-        setAuthError(err?.message || 'Sign-in failed. Please allow popups and try again.');
+      if (err?.code === 'auth/popup-closed-by-user') return;
+      const message = formatAuthError(err);
+      setAuthError(message);
+      throw new Error(message);
+    }
+  }, []);
+
+  const signUpWithEmail = useCallback(async ({ name, email, password }) => {
+    setAuthError('');
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email, password);
+      await updateProfile(cred.user, { displayName: name.slice(0, 120) });
+      await sendEmailVerification(cred.user);
+      setPendingVerificationEmail(cred.user.email || email);
+      setAuthModalPrefillEmail(cred.user.email || email);
+      setAuthModalNotice('');
+      setAuthModalTab('verify');
+      setAuthModalOpen(true);
+    } catch (err) {
+      throw new Error(formatAuthError(err));
+    }
+  }, []);
+
+  const signInWithEmail = useCallback(
+    async ({ email, password }) => {
+      setAuthError('');
+      try {
+        const cred = await signInWithEmailAndPassword(auth, email, password);
+        await cred.user.reload();
+        if (!cred.user.emailVerified) {
+          setPendingVerificationEmail(cred.user.email || email);
+          setAuthModalPrefillEmail(cred.user.email || email);
+          setAuthModalTab('verify');
+          setAuthModalOpen(true);
+          throw new Error(
+            'Please verify your email address before signing in. We kept your verification screen open below.'
+          );
+        }
+        // Force refresh ID token so Firestore rules see email_verified == true immediately
+        await cred.user.getIdToken(true);
+        setPendingVerificationEmail('');
+        setUser(cred.user);
+        await loadAccountData(cred.user);
+        setAuthModalOpen(false);
+        setAuthModalNotice('');
+      } catch (err) {
+        if (err instanceof Error && err.message.startsWith('Please verify your email')) {
+          throw err;
+        }
+        throw new Error(formatAuthError(err));
       }
+    },
+    [loadAccountData]
+  );
+
+  const resendVerificationEmail = useCallback(async () => {
+    const current = auth.currentUser;
+    if (!current) {
+      throw new Error('Please sign in again with your email and password to resend the link.');
+    }
+    try {
+      await sendEmailVerification(current);
+    } catch (err) {
+      throw new Error(formatAuthError(err));
+    }
+  }, []);
+
+  const checkEmailVerifiedAndProceed = useCallback(async () => {
+    const current = auth.currentUser;
+    if (!current) {
+      setPendingVerificationEmail('');
+      setAuthModalTab('signin');
+      return { verified: true };
+    }
+    try {
+      await current.reload();
+      if (!current.emailVerified) {
+        return { verified: false };
+      }
+      const verifiedEmail = current.email || pendingVerificationEmail;
+      await signOut(auth);
+      setPendingVerificationEmail('');
+      setAuthModalPrefillEmail(verifiedEmail);
+      setAuthModalNotice('Your email is verified! Please sign in below to continue.');
+      setAuthModalTab('signin');
+      setAuthModalOpen(true);
+      return { verified: true };
+    } catch (err) {
+      throw new Error(formatAuthError(err));
+    }
+  }, [pendingVerificationEmail]);
+
+  const cancelPendingVerification = useCallback(async () => {
+    try {
+      if (auth.currentUser && !auth.currentUser.emailVerified) {
+        await signOut(auth);
+      }
+    } catch {
+      // Ignore sign-out errors during reset
+    }
+    setPendingVerificationEmail('');
+    setAuthModalNotice('');
+    setAuthModalTab('signin');
+  }, []);
+
+  const sendResetPassword = useCallback(async (email) => {
+    try {
+      await sendPasswordResetEmail(auth, email);
+    } catch (err) {
+      throw new Error(formatAuthError(err));
     }
   }, []);
 
   const signOutUser = useCallback(async () => {
     setAuthError('');
+    setPendingVerificationEmail('');
     try {
       await signOut(auth);
     } catch (err) {
@@ -273,7 +474,21 @@ export function AuthProvider({ children }) {
     masteredVerbs,
     completedLessons,
     authError,
+    authModalOpen,
+    authModalTab,
+    authModalNotice,
+    authModalPrefillEmail,
+    pendingVerificationEmail,
+    setAuthModalTab,
+    openAuthModal,
+    closeAuthModal,
     signInWithGoogle,
+    signInWithEmail,
+    signUpWithEmail,
+    resendVerificationEmail,
+    checkEmailVerifiedAndProceed,
+    cancelPendingVerification,
+    sendResetPassword,
     signOutUser,
     refreshProfile,
     toggleVerbMastered,
@@ -281,7 +496,12 @@ export function AuthProvider({ children }) {
     submitAccessRequest,
   };
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={value}>
+      {children}
+      <AuthModal />
+    </AuthContext.Provider>
+  );
 }
 
 export function useAuth() {

@@ -69,7 +69,7 @@ export function NotesView({
     completedLessons,
     toggleLessonCompleted,
     submitAccessRequest,
-    signInWithGoogle,
+    openAuthModal,
   } = useAuth();
 
   const [skillFilter, setSkillFilter] = useState('All');
@@ -854,10 +854,10 @@ export function NotesView({
                   {!user ? (
                     <div className="pt-2">
                       <button
-                        onClick={signInWithGoogle}
+                        onClick={() => openAuthModal('signin')}
                         className="px-5 py-2.5 rounded-lg bg-royal text-white text-sm font-semibold hover:bg-royal-dark transition-colors"
                       >
-                        Sign In with Google to Request Access
+                        Sign In or Create Account to Request Access
                       </button>
                     </div>
                   ) : profile?.membershipStatus === 'pending' || accessRequest?.status === 'pending' ? (
