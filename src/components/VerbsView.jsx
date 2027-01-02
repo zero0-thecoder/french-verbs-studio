@@ -19,6 +19,7 @@ import { PRONOUN_LABELS } from '../data/verbConjugator';
 import { useAuth } from '../context/AuthContext';
 import { CrimsonWave } from './BrandMark';
 import { VerbModal } from './VerbModal';
+import { logStudentActivity } from '../lib/activityTracker';
 
 const VOWEL_RE = /^[aeiouhàâéèêîïôùûüœæ]/i;
 
@@ -32,7 +33,7 @@ function formatPronounPair(key, label, value) {
 }
 
 export function VerbsView({ onStartSectionQuiz }) {
-  const { user, masteredVerbs, toggleVerbMastered, openAuthModal } = useAuth();
+  const { user, profile, isAdmin, masteredVerbs, toggleVerbMastered, openAuthModal } = useAuth();
   const [activeSectionId, setActiveSectionId] = useState(VERB_SECTIONS[0].id);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedVerbEntry, setSelectedVerbEntry] = useState(null); // { verb, sectionTitle }
@@ -48,6 +49,19 @@ export function VerbsView({ onStartSectionQuiz }) {
 
   const jumpToSection = (sectionId) => {
     setActiveSectionId(sectionId);
+    const sec = VERB_SECTIONS.find((s) => s.id === sectionId);
+    if (sec) {
+      logStudentActivity({
+        user,
+        profile,
+        isAdmin,
+        eventType: 'verb_section',
+        targetId: sec.id,
+        targetTitle: sec.title,
+        category: 'Verb Studio',
+        detail: `${sec.verbs?.length || 0} verbs`,
+      });
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 

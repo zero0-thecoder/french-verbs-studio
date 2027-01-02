@@ -23,6 +23,7 @@
         "membershipStatus": { "type": "string", "enum": ["free", "pending", "paid"] },
         "batchName": { "type": "string", "maxLength": 80 },
         "adminNote": { "type": "string", "maxLength": 500 },
+        "accessExpiresAt": { "type": "string", "format": "date-time", "description": "Optional timestamp when paid access automatically expires (null = no expiry)." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -157,15 +158,33 @@
       "properties": {
         "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "topicId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "topicId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "topicTitle": { "type": "string", "minLength": 1, "maxLength": 140 },
         "score": { "type": "integer" },
         "totalQuestions": { "type": "integer" },
         "percentage": { "type": "integer" },
         "weakVerbs": { "type": "array" },
+        "responses": { "type": "array", "description": "Optional per-question answer breakdown (max 120 items) for instructor review." },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "studentName", "topicId", "topicTitle", "score", "totalQuestions", "percentage", "weakVerbs", "createdAt"]
+    },
+    "StudentActivity": {
+      "title": "StudentActivity",
+      "description": "Immutable content consumption log entry recorded for instructor activity monitoring.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "studentEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "eventType": { "type": "string", "enum": ["lesson_view", "pdf_view", "quiz_start", "quiz_complete", "verb_section"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 60 },
+        "detail": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "studentName", "studentEmail", "eventType", "targetId", "targetTitle", "category", "detail", "createdAt"]
     },
     "VerbProgress": {
       "title": "VerbProgress",
@@ -178,6 +197,19 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "masteredVerbs", "completedLessons", "updatedAt"]
+    },
+    "UserSession": {
+      "title": "UserSession",
+      "description": "Tracks the single active login session per student to prevent account sharing.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "activeSessionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceLabel": { "type": "string", "maxLength": 120 },
+        "revokedByAdmin": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "activeSessionId", "deviceLabel", "revokedByAdmin", "updatedAt"]
     }
   },
   "firestore": {
@@ -220,6 +252,14 @@
     "/verbProgress/{uid}": {
       "schema": { "$ref": "#/entities/VerbProgress" },
       "description": "Synced verb mastery and completed lesson IDs per student."
+    },
+    "/userSessions/{uid}": {
+      "schema": { "$ref": "#/entities/UserSession" },
+      "description": "Single active device session token per student for anti-sharing enforcement."
+    },
+    "/studentActivity/{activityId}": {
+      "schema": { "$ref": "#/entities/StudentActivity" },
+      "description": "Immutable content consumption log for instructor monitoring."
     }
   }
 }

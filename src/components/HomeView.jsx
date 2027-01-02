@@ -24,8 +24,16 @@ import {
 } from '../data/instructorProfile';
 
 export function HomeView({ onNavigate, lessonStats, quizStats }) {
-  const { user, profile, isAdmin, isPaid, masteredVerbs, completedLessons, openAuthModal } =
-    useAuth();
+  const {
+    user,
+    profile,
+    isAdmin,
+    isPaid,
+    isAccessExpired,
+    masteredVerbs,
+    completedLessons,
+    openAuthModal,
+  } = useAuth();
 
   const [activeResultIdx, setActiveResultIdx] = useState(0);
   const [lightboxIdx, setLightboxIdx] = useState(null);
@@ -42,13 +50,15 @@ export function HomeView({ onNavigate, lessonStats, quizStats }) {
 
   const statusText = isAdmin
     ? 'Instructor Access'
-    : isPaid
-      ? 'Full Paid Access'
-      : profile?.membershipStatus === 'pending'
-        ? 'Approval Pending'
-        : user
-          ? 'Free Account'
-          : 'Guest Preview';
+    : isAccessExpired
+      ? 'Access Expired'
+      : isPaid
+        ? 'Full Paid Access'
+        : profile?.membershipStatus === 'pending'
+          ? 'Approval Pending'
+          : user
+            ? 'Free Account'
+            : 'Guest Preview';
 
   const scrollToSection = (sectionId) => {
     const el = document.getElementById(sectionId);

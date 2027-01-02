@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import {
   FileText,
+  Languages,
   Plus,
   Sparkles,
   Trash2,
@@ -20,8 +21,11 @@ function createBlankQuestion(type = 'fill') {
   return {
     type,
     prompt: '',
+    promptEn: '',
     options: type === 'mcq' ? ['', '', '', ''] : [],
+    optionTranslations: {},
     correct: '',
+    correctEn: '',
     acceptedAnswers: [],
     hint: '',
     focus: 'Practice',
@@ -62,6 +66,11 @@ export function LessonMediaEditor({
   const [fileError, setFileError] = useState('');
   const [convertMode, setConvertMode] = useState('auto'); // 'auto' | 'fill' | 'mcq'
   const [generating, setGenerating] = useState(false);
+  const [generatingTopics, setGeneratingTopics] = useState(false);
+  const [topicInput, setTopicInput] = useState('');
+  const [topicMode, setTopicMode] = useState('mcq'); // 'mcq' | 'fill' | 'auto'
+  const [translating, setTranslating] = useState(false);
+  const [toppingUp, setToppingUp] = useState(false);
   const [genError, setGenError] = useState('');
   const [genSuccess, setGenSuccess] = useState('');
 
@@ -145,12 +154,118 @@ export function LessonMediaEditor({
       onQuizQuestionsChange(list);
       onQuizSourceFileNameChange(payload.sourceFileName || practicePdfPending.fileName);
       setGenSuccess(
-        `Extracted ${summaryLabel} questions. Review or edit below, then click Save Note.`
+        `Extracted ${summaryLabel} questions with English translations. Review or edit below, then click Save Note.`
       );
     } catch (err) {
       setGenError(err instanceof Error ? err.message : 'Failed to generate live quiz.');
     } finally {
       setGenerating(false);
+    }
+  };
+
+  const handleTranslateQuiz = async () => {
+    if (quizQuestions.length === 0) return;
+    setTranslating(true);
+    setGenError('');
+    setGenSuccess('');
+    try {
+      const idToken = await auth.currentUser?.getIdToken();
+      if (!idToken) {
+        throw new Error('Your session expired. Please sign in again.');
+      }
+      const response = await fetch('/api/translate-quiz', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ questions: quizQuestions }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(payload?.error || 'Could not translate quiz questions right now.');
+      }
+      const translations = Array.isArray(payload.translations) ? payload.translations : [];
+      const byIdx = new Map();
+      translations.forEach((t) => byIdx.set(t.index, t));
+      const updated = quizQuestions.map((q, idx) => {
+        const t = byIdx.get(idx);
+        if (!t) return q;
+        return {
+          ...q,
+          promptEn: t.promptEn || q.promptEn || '',
+          correctEn: t.correctEn || q.correctEn || '',
+          optionTranslations:
+            t.optionTranslations && Object.keys(t.optionTranslations).length > 0
+              ? { ...q.optionTranslations, ...t.optionTranslations }
+              : q.optionTranslations || {},
+        };
+      });
+      onQuizQuestionsChange(updated);
+      setGenSuccess(
+        `Added English translations for ${translations.length} questions. Review below, then click Save Note.`
+      );
+    } catch (err) {
+      setGenError(err instanceof Error ? err.message : 'Failed to translate quiz.');
+    } finally {
+      setTranslating(false);
+    }
+  };
+
+  const handleGenerateFromTopics = async (append = false) => {
+    const rawTopics = topicInput
+      .split(/[\n,;]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2);
+    if (rawTopics.length === 0) {
+      setGenError('Enter one or more Teaching Guide topics (comma or line separated), e.g., C\'est vs Il est, Savoir vs Connaître.');
+      return;
+    }
+    setGeneratingTopics(true);
+    setGenError('');
+    setGenSuccess('');
+    try {
+      const idToken = await auth.currentUser?.getIdToken();
+      if (!idToken) {
+        throw new Error('Your session expired. Please sign in again.');
+      }
+      const response = await fetch('/api/generate-topic-quiz', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          topics: rawTopics,
+          lessonTitle: lessonTitle || '',
+          mode: topicMode,
+          questionsPerTopic: 10,
+        }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(payload?.error || 'Could not generate questions for those topics.');
+      }
+      const generated = Array.isArray(payload.questions) ? payload.questions : [];
+      if (generated.length === 0) {
+        throw new Error('No questions were generated. Please try clearer topic names.');
+      }
+      const nextList = append
+        ? [...quizQuestions, ...generated].slice(0, 120)
+        : generated.slice(0, 120);
+      if (!quizTitle && payload.quizTitle) {
+        onQuizTitleChange(payload.quizTitle);
+      }
+      onQuizQuestionsChange(nextList);
+      onQuizSourceFileNameChange(append && quizSourceFileName ? quizSourceFileName : 'Generated by Teaching Guide topics');
+      setGenSuccess(
+        `Generated ${generated.length} questions across ${rawTopics.length} topic ${rawTopics.length === 1 ? 'part' : 'parts'} (with English translations). Review below, then click Save Note.`
+      );
+      setTopicInput('');
+    } catch (err) {
+      setGenError(err instanceof Error ? err.message : 'Failed to generate topic quiz.');
+    } finally {
+      setGeneratingTopics(false);
     }
   };
 
@@ -200,8 +315,99 @@ export function LessonMediaEditor({
   };
 
   const addQuestion = (type) => {
-    if (quizQuestions.length >= 40) return;
-    onQuizQuestionsChange([...quizQuestions, createBlankQuestion(type)]);
+    if (quizQuestions.length >= 120) return;
+    const lastFocus =
+      quizQuestions.length > 0 ? quizQuestions[quizQuestions.length - 1]?.focus || 'Practice' : 'Practice';
+    onQuizQuestionsChange([...quizQuestions, { ...createBlankQuestion(type), focus: lastFocus }]);
+  };
+
+  // Group summary showing how the quiz splits into Teaching Guide Topic Parts
+  const partCounts = [];
+  const partCountMap = new Map();
+  quizQuestions.forEach((q) => {
+    const label = String(q?.focus || '').trim() || 'General Practice';
+    const key = label
+      .toLowerCase()
+      .replace(/[’‘`]/g, "'")
+      .replace(/[^a-zà-ÿ0-9]+/g, ' ')
+      .trim() || 'general practice';
+    if (!partCountMap.has(key)) {
+      const entry = { key, label, count: 0 };
+      partCountMap.set(key, entry);
+      partCounts.push(entry);
+    }
+    partCountMap.get(key).count += 1;
+  });
+
+  const thinParts = partCounts.filter((p) => p.count < 10);
+
+  const handleTopUpThinParts = async () => {
+    if (thinParts.length === 0 || quizQuestions.length >= 120) return;
+    setToppingUp(true);
+    setGenError('');
+    setGenSuccess('');
+    try {
+      const idToken = await auth.currentUser?.getIdToken();
+      if (!idToken) {
+        throw new Error('Your session expired. Please sign in again.');
+      }
+
+      const existingPrompts = new Set(
+        quizQuestions.map((q) => String(q.prompt || '').trim().toLowerCase())
+      );
+      const additions = [];
+      let remainingBudget = 120 - quizQuestions.length;
+
+      for (const part of thinParts) {
+        if (remainingBudget <= 0) break;
+        const needed = Math.min(10 - part.count, remainingBudget);
+        if (needed <= 0) continue;
+
+        const response = await fetch('/api/generate-topic-quiz', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            topics: [part.label],
+            lessonTitle: lessonTitle || '',
+            mode: topicMode,
+            questionsPerTopic: needed,
+          }),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          throw new Error(payload?.error || `Could not top up "${part.label}".`);
+        }
+        const generated = Array.isArray(payload.questions) ? payload.questions : [];
+        const unique = generated
+          .filter((q) => {
+            const k = String(q.prompt || '').trim().toLowerCase();
+            if (!k || existingPrompts.has(k)) return false;
+            existingPrompts.add(k);
+            return true;
+          })
+          .slice(0, needed)
+          .map((q) => ({ ...q, focus: part.label }));
+
+        additions.push(...unique);
+        remainingBudget -= unique.length;
+      }
+
+      if (additions.length === 0) {
+        throw new Error('No new questions could be added. Please try again.');
+      }
+
+      onQuizQuestionsChange([...quizQuestions, ...additions].slice(0, 120));
+      setGenSuccess(
+        `Added ${additions.length} new questions to top up thin topic parts (max 10 per part, 120 total). Review below, then click Save Note.`
+      );
+    } catch (err) {
+      setGenError(err instanceof Error ? err.message : 'Failed to top up thin topic parts.');
+    } finally {
+      setToppingUp(false);
+    }
   };
 
   const activeNoteName = notePdfPending
@@ -428,34 +634,131 @@ export function LessonMediaEditor({
         </div>
       )}
 
+      {/* Generate 10 Qs per Teaching Guide Topic (No PDF required) */}
+      <div className="bg-white border border-sand rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-semibold text-royal">
+              Generate 10 Questions per Topic (No PDF Needed)
+            </p>
+            <p className="text-[11px] text-ink-muted">
+              Enter your Teaching Guide topics separated by commas — each topic gets 10 translated questions and its own quiz part tab.
+            </p>
+          </div>
+          <select
+            value={topicMode}
+            disabled={disabled || generatingTopics}
+            onChange={(e) => setTopicMode(e.target.value)}
+            className="px-2.5 py-1.5 rounded-lg border border-sand bg-cream/40 text-xs font-medium text-ink focus:border-royal"
+          >
+            <option value="mcq">Multiple Choice (4 options)</option>
+            <option value="fill">Fill in Blank</option>
+            <option value="auto">Mixed (6 MCQ + 4 Fill)</option>
+          </select>
+        </div>
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="text"
+            value={topicInput}
+            disabled={disabled || generatingTopics}
+            onChange={(e) => setTopicInput(e.target.value)}
+            placeholder="e.g., C'est vs Il est, Savoir vs Connaître, Everyday Expressions"
+            className="flex-1 px-3 py-2 rounded-lg border border-sand bg-cream/30 text-xs sm:text-sm text-ink focus:border-royal"
+          />
+          <div className="flex items-center gap-2 shrink-0">
+            {quizQuestions.length > 0 && (
+              <button
+                type="button"
+                disabled={disabled || generatingTopics || !topicInput.trim()}
+                onClick={() => handleGenerateFromTopics(true)}
+                className="px-3 py-2 rounded-lg border border-royal/40 text-xs font-semibold text-royal hover:bg-royal-soft/50 disabled:opacity-50 transition-colors whitespace-nowrap"
+              >
+                {generatingTopics ? 'Generating...' : 'Add +10/Topic'}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={disabled || generatingTopics || !topicInput.trim()}
+              onClick={() => handleGenerateFromTopics(false)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-royal text-white text-xs font-semibold hover:bg-royal-dark disabled:opacity-50 transition-colors whitespace-nowrap"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              {generatingTopics ? 'Generating...' : 'Build 10 Qs / Topic'}
+            </button>
+          </div>
+        </div>
+      </div>
+
       {/* Editable Live Quiz Questions */}
       <div className="bg-white border border-sand rounded-xl p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <p className="text-xs font-semibold text-royal">
-              Live Practice Quiz Questions ({quizQuestions.length}/40)
+              Live Practice Quiz Questions ({quizQuestions.length}/120)
             </p>
             {quizSourceFileName && (
               <p className="text-[11px] text-ink-subtle">Source: {quizSourceFileName}</p>
             )}
+            {partCounts.length >= 1 && (
+              <p className="text-[11px] text-ink-muted mt-0.5 leading-relaxed">
+                Topic Parts ({partCounts.length}):{' '}
+                {partCounts.length <= 6
+                  ? partCounts
+                      .map((p, idx) => `Part ${idx + 1} · ${p.label} (${p.count})`)
+                      .join(' · ')
+                  : `${partCounts
+                      .slice(0, 4)
+                      .map((p) => `${p.label} (${p.count})`)
+                      .join(' · ')} · +${partCounts.length - 4} more`}
+                {thinParts.length > 0 && (
+                  <span className="text-crimson-dark font-medium ml-1">
+                    ({thinParts.length} under 10 Qs)
+                  </span>
+                )}
+              </p>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {quizQuestions.length > 0 && (
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() => {
-                  onQuizQuestionsChange([]);
-                  onQuizSourceFileNameChange('');
-                }}
-                className="text-xs font-medium text-ink-muted hover:text-crimson"
-              >
-                Clear All
-              </button>
+              <>
+                {thinParts.length > 0 && quizQuestions.length < 120 && (
+                  <button
+                    type="button"
+                    disabled={disabled || toppingUp || generating || generatingTopics || translating}
+                    onClick={handleTopUpThinParts}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-crimson/35 text-xs font-semibold text-crimson hover:bg-crimson-soft/45 disabled:opacity-50 transition-colors"
+                    title="Generate only the missing questions needed so each topic part reaches 10 questions"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {toppingUp ? 'Topping up...' : 'Top up parts to 10 Qs'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={disabled || translating || generating || toppingUp}
+                  onClick={handleTranslateQuiz}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-royal/40 text-xs font-semibold text-royal hover:bg-royal-soft/50 disabled:opacity-50 transition-colors"
+                  title="Auto-fill English translations for all questions and answers below"
+                >
+                  <Languages className="w-3.5 h-3.5" />
+                  {translating ? 'Translating...' : 'Translate to EN'}
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => {
+                    onQuizQuestionsChange([]);
+                    onQuizSourceFileNameChange('');
+                  }}
+                  className="text-xs font-medium text-ink-muted hover:text-crimson"
+                >
+                  Clear All
+                </button>
+              </>
             )}
             <button
               type="button"
-              disabled={disabled || quizQuestions.length >= 40}
+              disabled={disabled || quizQuestions.length >= 120}
               onClick={() => addQuestion('fill')}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-sand text-xs font-semibold text-royal hover:border-royal transition-colors"
             >
@@ -464,7 +767,7 @@ export function LessonMediaEditor({
             </button>
             <button
               type="button"
-              disabled={disabled || quizQuestions.length >= 40}
+              disabled={disabled || quizQuestions.length >= 120}
               onClick={() => addQuestion('mcq')}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-sand text-xs font-semibold text-ink-muted hover:border-royal hover:text-royal transition-colors"
             >
@@ -557,6 +860,24 @@ export function LessonMediaEditor({
                       }
                       className="w-full px-2.5 py-1.5 rounded-lg border border-sand bg-white text-sm focus:border-royal"
                     />
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input
+                        type="text"
+                        maxLength={500}
+                        value={q.promptEn || ''}
+                        onChange={(e) => updateQuestionField(qIdx, 'promptEn', e.target.value)}
+                        placeholder="English question translation (keep ___ blank)"
+                        className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-sand bg-cream/30 text-xs text-ink-muted focus:border-royal focus:text-ink"
+                      />
+                      <input
+                        type="text"
+                        maxLength={220}
+                        value={q.correctEn || ''}
+                        onChange={(e) => updateQuestionField(qIdx, 'correctEn', e.target.value)}
+                        placeholder="Answer in English"
+                        className="px-2.5 py-1.5 rounded-lg border border-sand bg-cream/30 text-xs text-ink-muted focus:border-royal focus:text-ink"
+                      />
+                    </div>
 
                     {qType === 'fill' ? (
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -631,9 +952,11 @@ export function LessonMediaEditor({
                       <input
                         type="text"
                         maxLength={80}
+                        list="ff-topic-parts-list"
                         value={q.focus || ''}
                         onChange={(e) => updateQuestionField(qIdx, 'focus', e.target.value)}
-                        placeholder="Focus tag (e.g., Subjonctif)"
+                        placeholder="Topic / Part (Teaching Guide)"
+                        title="Questions with the same Topic / Part label are grouped into a quiz part for students"
                         className="px-2.5 py-1.5 rounded-lg border border-sand bg-white text-xs focus:border-royal"
                       />
                       <input
@@ -649,6 +972,15 @@ export function LessonMediaEditor({
                 );
               })}
             </div>
+            <datalist id="ff-topic-parts-list">
+              {partCounts.map((p) => (
+                <option key={p.label} value={p.label} />
+              ))}
+            </datalist>
+            <p className="text-[11px] text-ink-subtle">
+              Tip: Give questions the same <span className="font-medium text-ink">Topic / Part</span> label
+              (matching your Teaching Guide headings) and students will automatically see separate quiz part tabs.
+            </p>
           </div>
         )}
       </div>

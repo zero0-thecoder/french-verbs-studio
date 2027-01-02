@@ -1,10 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
 import {
   Award,
   BookOpen,
   CheckCircle2,
+  ChevronLeft,
   ChevronRight,
+  Languages,
+  Layers,
   RotateCcw,
   Volume2,
   XCircle,
@@ -13,6 +16,15 @@ import { db, handleFirestoreError, OperationType, sanitizeId } from '../firebase
 import { useAuth } from '../context/AuthContext';
 import { speakFrench } from '../data/verbsData';
 import { getClbBand } from '../data/quizzesData';
+import { ClickableFrenchText } from './ClickableFrenchText';
+import {
+  fetchAnswerTranslation,
+  getCachedAnswerTranslation,
+} from '../lib/quizTranslation';
+import {
+  buildQuizResponseRecord,
+  logStudentActivity,
+} from '../lib/activityTracker';
 
 const FRENCH_ACCENTS = ['é', 'è', 'ê', 'ë', 'à', 'â', 'ç', 'î', 'ï', 'ô', 'û', 'ù', 'œ'];
 
@@ -148,6 +160,21 @@ function isFillQuestion(q) {
   return !Array.isArray(q.options) || q.options.length < 2;
 }
 
+function getPartLabel(q) {
+  const raw = String(q?.focus || '').trim();
+  return raw || 'General Practice';
+}
+
+function normalizePartKey(label) {
+  return String(label || '')
+    .toLowerCase()
+    .replace(/[’‘`]/g, "'")
+    .replace(/[^a-zà-ÿ0-9]+/g, ' ')
+    .trim();
+}
+
+const MIN_PART_QUESTIONS = 3;
+
 export function LessonQuizPlayer({
   lessonId,
   lessonTitle,
@@ -157,9 +184,11 @@ export function LessonQuizPlayer({
   onAttemptSaved,
   onBackToNotes,
 }) {
-  const { user, profile, openAuthModal } = useAuth();
+  const { user, profile, isAdmin, openAuthModal } = useAuth();
   const inputRef = useRef(null);
+  const responsesRef = useRef([]);
 
+  const [selectedPart, setSelectedPart] = useState('__all__');
   const [quizIndex, setQuizIndex] = useState(0);
   const [selectedOption, setSelectedOption] = useState(null);
   const [typedAnswer, setTypedAnswer] = useState('');
@@ -171,18 +200,199 @@ export function LessonQuizPlayer({
   const [saving, setSaving] = useState(false);
   const [savedFlag, setSavedFlag] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [liveAnswerEn, setLiveAnswerEn] = useState({
+    loading: false,
+    correctEn: '',
+    fullSentenceEn: '',
+  });
+  const [showEnglish, setShowEnglish] = useState(() => {
+    try {
+      const saved = localStorage.getItem('ff_quiz_en');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
 
-  const safeQuestions = Array.isArray(questions) ? questions : [];
+  const toggleEnglish = () => {
+    setShowEnglish((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('ff_quiz_en', next ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const allQuestions = useMemo(
+    () => (Array.isArray(questions) ? questions : []),
+    [questions]
+  );
+
+  // Group questions into clean Teaching Guide topic parts (merge case/punctuation variants,
+  // require >=3 questions per part, fold tiny 1-2 Q micro-tags into Mixed Practice).
+  const topicParts = useMemo(() => {
+    const order = [];
+    const rawBuckets = new Map();
+    allQuestions.forEach((q) => {
+      const label = getPartLabel(q);
+      const key = normalizePartKey(label) || 'general practice';
+      if (!rawBuckets.has(key)) {
+        rawBuckets.set(key, { key, label, questions: [] });
+        order.push(key);
+      }
+      rawBuckets.get(key).questions.push(q);
+    });
+
+    const majorParts = [];
+    const strayQuestions = [];
+    order.forEach((key) => {
+      const bucket = rawBuckets.get(key);
+      if (bucket.questions.length >= MIN_PART_QUESTIONS) {
+        majorParts.push(bucket);
+      } else {
+        strayQuestions.push(...bucket.questions);
+      }
+    });
+
+    if (majorParts.length === 0) {
+      return [];
+    }
+    if (strayQuestions.length >= MIN_PART_QUESTIONS) {
+      majorParts.push({
+        key: '__mixed_practice__',
+        label: 'Mixed Practice',
+        questions: strayQuestions,
+      });
+    }
+    return majorParts.map((part, idx) => ({
+      ...part,
+      partNumber: idx + 1,
+    }));
+  }, [allQuestions]);
+
+  // Reset selected part if lesson changes
+  useEffect(() => {
+    responsesRef.current = [];
+    setSelectedPart('__all__');
+    setQuizIndex(0);
+    setSelectedOption(null);
+    setTypedAnswer('');
+    setFillResult(null);
+    setConnectorSlipCount(0);
+    setScore(0);
+    setMissedFocus([]);
+    setQuizDone(false);
+    setSavedFlag(false);
+    setSaveError('');
+  }, [lessonId]);
+
+  const activePartObj =
+    selectedPart === '__all__'
+      ? null
+      : topicParts.find((p) => p.key === selectedPart) || null;
+  const activePartIndex = activePartObj
+    ? topicParts.findIndex((p) => p.key === activePartObj.key)
+    : -1;
+  const nextPartObj =
+    activePartIndex >= 0 && activePartIndex + 1 < topicParts.length
+      ? topicParts[activePartIndex + 1]
+      : null;
+
+  const safeQuestions = activePartObj ? activePartObj.questions : allQuestions;
   const current = safeQuestions[quizIndex];
   const currentIsFill = isFillQuestion(current);
+  const answered = Boolean(
+    current && (currentIsFill ? fillResult : selectedOption !== null)
+  );
 
   useEffect(() => {
     if (currentIsFill && !fillResult && !quizDone && inputRef.current) {
       inputRef.current.focus();
     }
-  }, [quizIndex, currentIsFill, fillResult, quizDone]);
+  }, [quizIndex, currentIsFill, fillResult, quizDone, selectedPart]);
 
-  if (safeQuestions.length === 0) {
+  // Automatically fetch right-answer English translation when checking older quizzes without saved correctEn
+  useEffect(() => {
+    if (!answered || !showEnglish || !current) {
+      setLiveAnswerEn({ loading: false, correctEn: '', fullSentenceEn: '' });
+      return undefined;
+    }
+
+    const staticCorrectEn = String(current.correctEn || '').trim();
+    const staticPromptEn = String(current.promptEn || '').trim();
+    const hasBlank = /_{2,}/.test(String(current.prompt || ''));
+
+    // Fast path: if we already have static correctEn and promptEn (or no blank), resolve locally in 0ms
+    if (staticCorrectEn && (staticPromptEn || !hasBlank)) {
+      const fullSentenceEn =
+        hasBlank && /_{2,}/.test(staticPromptEn)
+          ? staticPromptEn.replace(/_{2,}/, staticCorrectEn)
+          : !hasBlank
+            ? staticPromptEn
+            : '';
+      setLiveAnswerEn({
+        loading: false,
+        correctEn: staticCorrectEn,
+        fullSentenceEn,
+      });
+      return undefined;
+    }
+
+    const cached = getCachedAnswerTranslation(current.prompt, current.correct);
+    if (cached) {
+      setLiveAnswerEn({
+        loading: false,
+        correctEn: staticCorrectEn || cached.correctEn,
+        fullSentenceEn: cached.fullSentenceEn || '',
+      });
+      return undefined;
+    }
+
+    // If static correctEn exists and it's a short phrase without a full sentence, skip network lookup
+    const hasSentence = hasBlank || String(current.prompt || '').trim().split(/\s+/).length >= 4;
+    if (staticCorrectEn && !hasSentence) {
+      setLiveAnswerEn({
+        loading: false,
+        correctEn: staticCorrectEn,
+        fullSentenceEn: '',
+      });
+      return undefined;
+    }
+
+    let cancelled = false;
+    setLiveAnswerEn({
+      loading: !staticCorrectEn,
+      correctEn: staticCorrectEn,
+      fullSentenceEn: '',
+    });
+
+    fetchAnswerTranslation(current.prompt, current.correct)
+      .then((res) => {
+        if (cancelled) return;
+        setLiveAnswerEn({
+          loading: false,
+          correctEn: staticCorrectEn || res.correctEn || '',
+          fullSentenceEn: res.fullSentenceEn || '',
+        });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setLiveAnswerEn({
+          loading: false,
+          correctEn: staticCorrectEn,
+          fullSentenceEn: '',
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [answered, showEnglish, current]);
+
+  if (allQuestions.length === 0) {
     return (
       <div className="bg-cream-soft/60 border border-sand rounded-xl p-8 text-center space-y-2">
         <p className="font-display text-lg font-semibold text-royal">No quiz questions yet</p>
@@ -197,12 +407,12 @@ export function LessonQuizPlayer({
   const finalPct = Math.round((score / safeQuestions.length) * 100);
   const band = getClbBand(finalPct);
 
-  const answered = currentIsFill ? Boolean(fillResult) : selectedOption !== null;
   const isCorrect = currentIsFill
     ? Boolean(fillResult?.correct)
-    : selectedOption === current.correct;
+    : selectedOption === current?.correct;
 
-  const resetQuiz = () => {
+  const resetRunState = () => {
+    responsesRef.current = [];
     setQuizIndex(0);
     setSelectedOption(null);
     setTypedAnswer('');
@@ -213,12 +423,28 @@ export function LessonQuizPlayer({
     setQuizDone(false);
     setSavedFlag(false);
     setSaveError('');
+    setLiveAnswerEn({ loading: false, correctEn: '', fullSentenceEn: '' });
+  };
+
+  const resetQuiz = () => {
+    resetRunState();
+  };
+
+  const selectPart = (partKey) => {
+    if (partKey === selectedPart) return;
+    setSelectedPart(partKey);
+    resetRunState();
   };
 
   const handleOptionSelect = (option) => {
     if (selectedOption !== null) return;
     setSelectedOption(option);
-    if (option === current.correct) {
+    const isRight = option === current.correct;
+    const rec = buildQuizResponseRecord(current, option, isRight);
+    if (rec) {
+      responsesRef.current[quizIndex] = rec;
+    }
+    if (isRight) {
       setScore((s) => s + 1);
     } else if (current.focus) {
       setMissedFocus((prev) =>
@@ -234,6 +460,10 @@ export function LessonQuizPlayer({
     if (!trimmed) return;
     const res = evaluateFillAnswer(trimmed, current, connectorSlipCount);
     setFillResult(res);
+    const rec = buildQuizResponseRecord(current, trimmed, res.correct);
+    if (rec) {
+      responsesRef.current[quizIndex] = rec;
+    }
     if (res.connectorSlip) {
       setConnectorSlipCount(res.connectorStrike);
     }
@@ -269,21 +499,41 @@ export function LessonQuizPlayer({
     setSaveError('');
     const total = safeQuestions.length;
     const pct = Math.round((finalScore / total) * 100);
-    const topicId = `lesson-${sanitizeId(lessonId).slice(0, 70)}`;
+    const baseLessonId = sanitizeId(lessonId).slice(0, 48);
+    const topicId = activePartObj
+      ? `lesson-${baseLessonId}-p-${sanitizeId(activePartObj.label).slice(0, 40)}`
+      : `lesson-${sanitizeId(lessonId).slice(0, 70)}`;
+    const baseTitle = quizTitle || `${lessonTitle} Practice`;
+    const topicTitle = activePartObj
+      ? `${baseTitle} · ${activePartObj.label}`.slice(0, 140)
+      : baseTitle.slice(0, 140);
+    const responses = responsesRef.current.filter(Boolean).slice(0, 120);
     const payload = {
       userId: user.uid,
       studentName: (profile?.displayName || user.displayName || user.email || 'Student').slice(0, 120),
       topicId,
-      topicTitle: (quizTitle || `${lessonTitle} Practice`).slice(0, 140),
+      topicTitle,
       score: finalScore,
       totalQuestions: total,
       percentage: pct,
       weakVerbs: weakItems.slice(0, 20),
+      responses,
       createdAt: serverTimestamp(),
     };
     try {
       await addDoc(collection(db, 'quizAttempts'), payload);
       setSavedFlag(true);
+      logStudentActivity({
+        user,
+        profile,
+        isAdmin,
+        eventType: 'quiz_complete',
+        targetId: topicId,
+        targetTitle: topicTitle,
+        category: 'Lesson Quiz',
+        detail: `Score: ${finalScore}/${total} (${pct}%)`,
+        skipCooldown: true,
+      });
       if (onAttemptSaved) await onAttemptSaved();
     } catch (err) {
       setSaveError('Practice completed, but we could not save this score to your history.');
@@ -306,15 +556,28 @@ export function LessonQuizPlayer({
   };
 
   const renderPromptWithBlank = (prompt) => {
-    const parts = String(prompt || '').split(/_{2,}/);
-    if (parts.length < 2) return prompt;
+    const rawPrompt = String(prompt || '');
+    const parts = rawPrompt.split(/_{2,}/);
+    if (parts.length < 2) {
+      return (
+        <ClickableFrenchText
+          text={rawPrompt}
+          context={rawPrompt}
+          enabled={showEnglish}
+        />
+      );
+    }
 
     const previewText = answered ? current.correct : typedAnswer.trim();
     return (
       <>
         {parts.map((part, idx) => (
           <React.Fragment key={idx}>
-            {part}
+            <ClickableFrenchText
+              text={part}
+              context={rawPrompt}
+              enabled={showEnglish}
+            />
             {idx < parts.length - 1 && (
               <span
                 className={`inline-block min-w-[5.5rem] mx-1 px-2 py-0.5 text-center border-b-2 rounded-t-md font-sans text-lg sm:text-xl align-baseline transition-colors ${
@@ -336,76 +599,206 @@ export function LessonQuizPlayer({
     );
   };
 
-  if (quizDone) {
-    return (
-      <div className="bg-cream-soft/40 border border-sand rounded-2xl p-6 sm:p-10 text-center space-y-6 ff-fade-in">
-        <div className="w-14 h-14 mx-auto rounded-full bg-royal-soft text-royal flex items-center justify-center">
-          <Award className="w-7 h-7" />
-        </div>
-        <div className="space-y-1.5">
-          <p className="text-xs font-semibold uppercase tracking-[0.12em] text-ink-muted">
-            {quizTitle || `${lessonTitle} Practice`}
-          </p>
-          <h3 className="font-display text-3xl font-semibold text-royal">
-            Practice Set Complete
-          </h3>
-          <p className="text-lg text-ink">
-            Score:{' '}
-            <span className="font-mono tabular-nums font-semibold text-royal">
-              {score} / {safeQuestions.length} ({finalPct}%)
-            </span>
-          </p>
-          <p className={`text-sm font-semibold ${band.colorClass}`}>{band.label}</p>
-        </div>
+  const renderPartsBar = () => {
+    if (topicParts.length < 2) return null;
 
-        {missedFocus.length > 0 && (
-          <div className="bg-white border border-sand rounded-xl p-4 text-left max-w-md mx-auto space-y-1">
-            <p className="text-xs font-semibold uppercase tracking-[0.08em] text-ink-muted">
-              Focus to Review in Your Notes
-            </p>
-            <p className="text-sm font-medium text-crimson-dark">
-              {missedFocus.join(' · ')}
-            </p>
+    // 5+ parts: sleek single-line dropdown + subtle prev/next step controls
+    if (topicParts.length >= 5) {
+      const prevKey =
+        activePartIndex > 0
+          ? topicParts[activePartIndex - 1].key
+          : activePartIndex === 0
+            ? '__all__'
+            : topicParts[topicParts.length - 1].key;
+      const nextKey =
+        activePartIndex === -1
+          ? topicParts[0].key
+          : activePartIndex + 1 < topicParts.length
+            ? topicParts[activePartIndex + 1].key
+            : '__all__';
+
+      return (
+        <div className="flex items-center justify-between gap-2 mb-3 px-3 py-2 rounded-xl border border-sand/80 bg-cream-soft/45">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-ink-muted shrink-0">
+            <Layers className="w-3.5 h-3.5 text-royal/80" />
+            <span className="hidden sm:inline">Topic</span>
           </div>
-        )}
-
-        <div className="text-xs text-ink-muted">
-          {!user ? (
+          <select
+            value={selectedPart}
+            onChange={(e) => selectPart(e.target.value)}
+            aria-label="Filter quiz by topic part"
+            className="flex-1 min-w-0 px-2.5 py-1 rounded-lg border border-sand bg-white text-xs font-semibold text-royal focus:outline-none focus:border-royal truncate"
+          >
+            <option value="__all__">
+              All Topics ({allQuestions.length} Qs)
+            </option>
+            {topicParts.map((part) => (
+              <option key={part.key} value={part.key}>
+                Part {part.partNumber} · {part.label} ({part.questions.length})
+              </option>
+            ))}
+          </select>
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
-              onClick={() => openAuthModal('signin')}
-              className="text-royal font-semibold underline underline-offset-4 hover:text-crimson"
+              onClick={() => selectPart(prevKey)}
+              aria-label="Previous topic part"
+              title="Previous topic"
+              className="p-1 rounded-md border border-sand bg-white text-ink-muted hover:text-royal hover:border-royal/50 transition-colors"
             >
-              Sign in or create a free account to save scores to your history
+              <ChevronLeft className="w-3.5 h-3.5" />
             </button>
-          ) : saving ? (
-            'Saving score to your history...'
-          ) : saveError ? (
-            <span className="text-crimson">{saveError}</span>
-          ) : savedFlag ? (
-            <span className="text-pine font-semibold">Saved to your Score History</span>
-          ) : null}
+            <button
+              type="button"
+              onClick={() => selectPart(nextKey)}
+              aria-label="Next topic part"
+              title="Next topic"
+              className="p-1 rounded-md border border-sand bg-white text-ink-muted hover:text-royal hover:border-royal/50 transition-colors"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
+      );
+    }
 
-        <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+    // 2–4 parts: slim single-row pill strip
+    return (
+      <div className="mb-3 flex items-center gap-2 overflow-x-auto pb-1">
+        <Layers className="w-3.5 h-3.5 text-royal/70 shrink-0" />
+        <div className="flex items-center gap-1.5 flex-nowrap">
           <button
             type="button"
-            onClick={resetQuiz}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-royal text-white text-sm font-semibold hover:bg-royal-dark transition-colors"
+            onClick={() => selectPart('__all__')}
+            className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold whitespace-nowrap transition-colors ${
+              selectedPart === '__all__'
+                ? 'bg-royal text-white border-royal'
+                : 'bg-white/80 border-sand/90 text-ink-muted hover:border-royal/50 hover:text-royal'
+            }`}
           >
-            <RotateCcw className="w-4 h-4" />
-            Retake Practice
+            All <span className="font-mono tabular-nums opacity-75">{allQuestions.length}</span>
           </button>
-          {onBackToNotes && (
+          {topicParts.map((part) => {
+            const active = selectedPart === part.key;
+            return (
+              <button
+                key={part.key}
+                type="button"
+                onClick={() => selectPart(part.key)}
+                className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                  active
+                    ? 'bg-royal text-white border-royal'
+                    : 'bg-white/80 border-sand/90 text-ink-muted hover:border-royal/50 hover:text-royal'
+                }`}
+              >
+                {part.label}{' '}
+                <span className="font-mono tabular-nums opacity-75">{part.questions.length}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  if (quizDone) {
+    return (
+      <div>
+        {renderPartsBar()}
+        <div className="bg-cream-soft/40 border border-sand rounded-2xl p-6 sm:p-10 text-center space-y-6 ff-fade-in">
+          <div className="w-14 h-14 mx-auto rounded-full bg-royal-soft text-royal flex items-center justify-center">
+            <Award className="w-7 h-7" />
+          </div>
+          <div className="space-y-1.5">
+            <p className="text-xs font-semibold uppercase tracking-[0.12em] text-ink-muted">
+              {activePartObj
+                ? `Part ${activePartObj.partNumber} · ${activePartObj.label}`
+                : quizTitle || `${lessonTitle} Practice`}
+            </p>
+            <h3 className="font-display text-3xl font-semibold text-royal">
+              {activePartObj ? 'Topic Part Complete' : 'Practice Set Complete'}
+            </h3>
+            <p className="text-lg text-ink">
+              Score:{' '}
+              <span className="font-mono tabular-nums font-semibold text-royal">
+                {score} / {safeQuestions.length} ({finalPct}%)
+              </span>
+            </p>
+            <p className={`text-sm font-semibold ${band.colorClass}`}>{band.label}</p>
+          </div>
+
+          {missedFocus.length > 0 && (
+            <div className="bg-white border border-sand rounded-xl p-4 text-left max-w-md mx-auto space-y-1">
+              <p className="text-xs font-semibold uppercase tracking-[0.08em] text-ink-muted">
+                Focus to Review in Your Notes
+              </p>
+              <p className="text-sm font-medium text-crimson-dark">
+                {missedFocus.join(' · ')}
+              </p>
+            </div>
+          )}
+
+          <div className="text-xs text-ink-muted">
+            {!user ? (
+              <button
+                type="button"
+                onClick={() => openAuthModal('signin')}
+                className="text-royal font-semibold underline underline-offset-4 hover:text-crimson"
+              >
+                Sign in or create a free account to save scores to your history
+              </button>
+            ) : saving ? (
+              'Saving score to your history...'
+            ) : saveError ? (
+              <span className="text-crimson">{saveError}</span>
+            ) : savedFlag ? (
+              <span className="text-pine font-semibold">Saved to your Score History</span>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            {nextPartObj && (
+              <button
+                type="button"
+                onClick={() => selectPart(nextPartObj.key)}
+                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-lg bg-royal text-white text-sm font-semibold hover:bg-royal-dark transition-colors"
+              >
+                Next Part: {nextPartObj.label}
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            )}
             <button
               type="button"
-              onClick={onBackToNotes}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border border-sand bg-white text-sm font-semibold text-royal hover:border-royal transition-colors"
+              onClick={resetQuiz}
+              className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold transition-colors ${
+                nextPartObj
+                  ? 'border border-sand bg-white text-royal hover:border-royal'
+                  : 'bg-royal text-white hover:bg-royal-dark'
+              }`}
             >
-              <BookOpen className="w-4 h-4" />
-              Review Notes
+              <RotateCcw className="w-4 h-4" />
+              {activePartObj ? 'Retake Part' : 'Retake Practice'}
             </button>
-          )}
+            {activePartObj && (
+              <button
+                type="button"
+                onClick={() => selectPart('__all__')}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border border-sand bg-white text-sm font-semibold text-royal hover:border-royal transition-colors"
+              >
+                All Parts ({allQuestions.length})
+              </button>
+            )}
+            {onBackToNotes && (
+              <button
+                type="button"
+                onClick={onBackToNotes}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border border-sand bg-white text-sm font-semibold text-royal hover:border-royal transition-colors"
+              >
+                <BookOpen className="w-4 h-4" />
+                Review Notes
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -414,65 +807,109 @@ export function LessonQuizPlayer({
   const questionAudio = String(current.prompt || '').replace(/_{2,}/g, ' ... ');
   const answerAudio = String(current.correct || '').trim();
 
-  return (
-    <div className="border border-sand rounded-2xl bg-white overflow-hidden">
-      {/* Header / Progress */}
-      <div className="px-5 py-4 bg-cream-soft/60 border-b border-sand space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
-          <span className="font-semibold text-royal">
-            {quizTitle || `${lessonTitle} Practice`}
-            {sourceFileName && (
-              <span className="font-normal text-ink-subtle ml-2">
-                from {sourceFileName}
-              </span>
-            )}
-          </span>
-          <span className="font-mono tabular-nums font-semibold">
-            {currentIsFill
-              ? /_{2,}/.test(String(current.prompt || ''))
-                ? 'Fill in the blank'
-                : 'Short answer / correction'
-              : 'Multiple choice'}
-            <span aria-hidden="true" className="mx-1.5">·</span>
-            Question {quizIndex + 1} of {safeQuestions.length}
-          </span>
-        </div>
-        <div className="h-1.5 w-full bg-sand/70 rounded-full overflow-hidden">
-          <div
-            className="h-full bg-royal transition-all duration-300"
-            style={{ width: `${progressPct}%` }}
-          />
-        </div>
-      </div>
+  const effectiveCorrectEn = liveAnswerEn.correctEn || current.correctEn || '';
+  const effectiveFullSentenceEn = liveAnswerEn.fullSentenceEn || '';
 
-      {/* Prompt & Input / Options */}
-      <div className="p-5 sm:p-7 space-y-6">
-        <div className="flex items-start justify-between gap-3">
-          <div className="space-y-1.5">
-            {current.focus && (
-              <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-crimson">
-                {current.focus}
-              </p>
-            )}
-            <h3 className="font-display text-xl sm:text-2xl font-semibold text-royal leading-relaxed">
-              {currentIsFill ? renderPromptWithBlank(current.prompt) : current.prompt}
-            </h3>
-            {currentIsFill && current.hint && (
-              <p className="text-xs sm:text-sm text-ink-muted">
-                Clue: <span className="font-medium text-ink">{current.hint}</span>
-              </p>
-            )}
+  return (
+    <div>
+      {renderPartsBar()}
+      <div className="border border-sand rounded-2xl bg-white overflow-visible">
+        {/* Header / Progress */}
+        <div className="px-5 py-4 bg-cream-soft/60 border-b border-sand rounded-t-2xl space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
+            <span className="font-semibold text-royal">
+              {activePartObj
+                ? `Part ${activePartObj.partNumber} · ${activePartObj.label}`
+                : quizTitle || `${lessonTitle} Practice`}
+              {!activePartObj && sourceFileName && (
+                <span className="font-normal text-ink-subtle ml-2">
+                  from {sourceFileName}
+                </span>
+              )}
+            </span>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={toggleEnglish}
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md border text-[11px] font-semibold transition-colors ${
+                  showEnglish
+                    ? 'bg-royal-soft/70 border-royal/30 text-royal'
+                    : 'bg-white border-sand text-ink-muted hover:text-royal'
+                }`}
+                title={
+                  showEnglish
+                    ? 'Hide English translations & clickable word hints'
+                    : 'Show English translations & clickable word hints'
+                }
+              >
+                <Languages className="w-3 h-3" />
+                {showEnglish ? 'EN On' : 'EN Off'}
+              </button>
+              <span className="font-mono tabular-nums font-semibold">
+                {currentIsFill
+                  ? /_{2,}/.test(String(current.prompt || ''))
+                    ? 'Fill in the blank'
+                    : 'Short answer / correction'
+                  : 'Multiple choice'}
+                <span aria-hidden="true" className="mx-1.5">·</span>
+                Question {quizIndex + 1} of {safeQuestions.length}
+              </span>
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={() => speakFrench(answered ? answerAudio : questionAudio)}
-            aria-label={answered ? 'Listen to answer in French' : 'Read question aloud in French'}
-            title={answered ? 'Listen to answer' : 'Listen to question'}
-            className="p-2 rounded-lg text-royal hover:bg-cream-soft transition-colors shrink-0"
-          >
-            <Volume2 className="w-5 h-5" />
-          </button>
+          <div className="h-1.5 w-full bg-sand/70 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-royal transition-all duration-300"
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
         </div>
+
+        {/* Prompt & Input / Options */}
+        <div className="p-5 sm:p-7 space-y-6">
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-1.5">
+              {current.focus && (
+                <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-crimson">
+                  {current.focus}
+                </p>
+              )}
+              <h3 className="font-display text-xl sm:text-2xl font-semibold text-royal leading-relaxed">
+                {currentIsFill ? (
+                  renderPromptWithBlank(current.prompt)
+                ) : (
+                  <ClickableFrenchText
+                    text={current.prompt}
+                    context={current.prompt}
+                    enabled={showEnglish}
+                  />
+                )}
+              </h3>
+              {showEnglish && (
+                <p className="text-[11px] text-ink-subtle">
+                  Click any dotted-underlined word for its English meaning.
+                </p>
+              )}
+              {showEnglish && current.promptEn && (
+                <p className="text-sm text-ink-muted italic leading-relaxed">
+                  EN: {current.promptEn}
+                </p>
+              )}
+              {currentIsFill && current.hint && (
+                <p className="text-xs sm:text-sm text-ink-muted">
+                  Clue: <span className="font-medium text-ink">{current.hint}</span>
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => speakFrench(answered ? answerAudio : questionAudio)}
+              aria-label={answered ? 'Listen to answer in French' : 'Read question aloud in French'}
+              title={answered ? 'Listen to answer' : 'Listen to question'}
+              className="p-2 rounded-lg text-royal hover:bg-cream-soft transition-colors shrink-0"
+            >
+              <Volume2 className="w-5 h-5" />
+            </button>
+          </div>
 
         {currentIsFill ? (
           <form onSubmit={handleCheckFill} className="space-y-3">
@@ -552,19 +989,39 @@ export function LessonQuizPlayer({
                 }
               }
 
+              const optEn = current.optionTranslations?.[option] || '';
+              if (answered) {
+                return (
+                  <div
+                    key={option}
+                    className={`w-full text-left px-4 py-3.5 rounded-xl border text-sm sm:text-[15px] flex items-center justify-between gap-3 transition-colors ${classes}`}
+                  >
+                    <span className="flex flex-col">
+                      <ClickableFrenchText
+                        text={option}
+                        context={current.prompt}
+                        enabled={showEnglish}
+                        stopPropagation
+                      />
+                      {showEnglish && optEn && (
+                        <span className="text-xs font-normal opacity-85 mt-0.5">{optEn}</span>
+                      )}
+                    </span>
+                    {correctOpt && <CheckCircle2 className="w-5 h-5 text-pine shrink-0" />}
+                    {chosen && !correctOpt && (
+                      <XCircle className="w-5 h-5 text-crimson shrink-0" />
+                    )}
+                  </div>
+                );
+              }
               return (
                 <button
                   key={option}
                   type="button"
-                  disabled={answered}
                   onClick={() => handleOptionSelect(option)}
                   className={`w-full text-left px-4 py-3.5 rounded-xl border text-sm sm:text-[15px] flex items-center justify-between gap-3 transition-colors ${classes}`}
                 >
                   <span>{option}</span>
-                  {answered && correctOpt && <CheckCircle2 className="w-5 h-5 text-pine shrink-0" />}
-                  {answered && chosen && !correctOpt && (
-                    <XCircle className="w-5 h-5 text-crimson shrink-0" />
-                  )}
                 </button>
               );
             })}
@@ -641,6 +1098,32 @@ export function LessonQuizPlayer({
                     Also accepted: {current.acceptedAnswers.join(' · ')}
                   </p>
                 )}
+              {showEnglish && (liveAnswerEn.loading || effectiveCorrectEn) && (
+                <div className="mb-1.5 space-y-0.5">
+                  <p className="text-xs font-semibold text-royal">
+                    Right answer in English:{' '}
+                    {liveAnswerEn.loading && !effectiveCorrectEn ? (
+                      <span className="font-normal italic text-ink-subtle">Translating...</span>
+                    ) : (
+                      <span className="font-normal text-ink">
+                        <ClickableFrenchText
+                          text={current.correct}
+                          context={current.prompt}
+                          enabled={showEnglish}
+                          wordClassName="font-semibold text-royal"
+                        />{' '}
+                        — <em>{effectiveCorrectEn}</em>
+                      </span>
+                    )}
+                  </p>
+                  {effectiveFullSentenceEn &&
+                    effectiveFullSentenceEn.toLowerCase() !== effectiveCorrectEn.toLowerCase() && (
+                      <p className="text-xs text-ink-muted">
+                        Full sentence: <em>&ldquo;{effectiveFullSentenceEn}&rdquo;</em>
+                      </p>
+                    )}
+                </div>
+              )}
               {current.explanation && (
                 <p className="text-ink-muted">{current.explanation}</p>
               )}
@@ -652,12 +1135,17 @@ export function LessonQuizPlayer({
                 onClick={handleNext}
                 className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-lg bg-royal text-white text-sm font-semibold hover:bg-royal-dark transition-colors"
               >
-                {quizIndex + 1 >= safeQuestions.length ? 'Finish & Save Score' : 'Next Question'}
+                {quizIndex + 1 >= safeQuestions.length
+                  ? activePartObj
+                    ? 'Finish Part & Save Score'
+                    : 'Finish & Save Score'
+                  : 'Next Question'}
                 <ChevronRight className="w-4 h-4" />
               </button>
             </div>
           </div>
         )}
+        </div>
       </div>
     </div>
   );

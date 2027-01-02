@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
@@ -12,6 +12,7 @@ import {
 import {
   doc,
   getDoc,
+  onSnapshot,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -28,6 +29,76 @@ function isUnverifiedPasswordUser(firebaseUser) {
     Array.isArray(firebaseUser.providerData) &&
     firebaseUser.providerData.some((provider) => provider.providerId === 'password')
   );
+}
+
+function toMillis(ts) {
+  if (!ts) return null;
+  if (typeof ts.toMillis === 'function') return ts.toMillis();
+  if (typeof ts.seconds === 'number') return ts.seconds * 1000;
+  if (ts instanceof Date) return ts.getTime();
+  const parsed = new Date(ts).getTime();
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+const SESSION_KEY_PREFIX = 'ff_session_';
+
+function getSessionStorageKey(uid) {
+  return `${SESSION_KEY_PREFIX}${uid}`;
+}
+
+function generateSessionId() {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID().replace(/[^a-zA-Z0-9_-]/g, '');
+    }
+  } catch {
+    // Fallback below
+  }
+  return `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function readLocalSessionId(uid) {
+  try {
+    return localStorage.getItem(getSessionStorageKey(uid)) || '';
+  } catch {
+    return '';
+  }
+}
+
+function writeLocalSessionId(uid, sessionId) {
+  try {
+    localStorage.setItem(getSessionStorageKey(uid), sessionId);
+  } catch {
+    // Ignore restricted storage errors
+  }
+}
+
+function clearLocalSessionId(uid) {
+  try {
+    localStorage.removeItem(getSessionStorageKey(uid));
+  } catch {
+    // Ignore restricted storage errors
+  }
+}
+
+function getDeviceLabel() {
+  if (typeof navigator === 'undefined') return 'Web Browser';
+  const ua = navigator.userAgent || '';
+  let browser = 'Browser';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = 'Chrome';
+  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = 'Safari';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+
+  let os = 'Device';
+  if (/iPhone/i.test(ua)) os = 'iPhone';
+  else if (/iPad/i.test(ua)) os = 'iPad';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  return `${browser} · ${os}`.slice(0, 120);
 }
 
 function formatAuthError(err) {
@@ -77,6 +148,7 @@ export function AuthProvider({ children }) {
   const [completedLessons, setCompletedLessons] = useState([]);
   const [authError, setAuthError] = useState('');
   const [profileLoading, setProfileLoading] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Unified Sign In / Sign Up / Verification modal state
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -84,6 +156,12 @@ export function AuthProvider({ children }) {
   const [authModalNotice, setAuthModalNotice] = useState('');
   const [authModalPrefillEmail, setAuthModalPrefillEmail] = useState('');
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState('');
+
+  // Single-device session lock refs (avoids races during fresh sign-in)
+  const isFreshSignInRef = useRef(false);
+  const claimingSessionRef = useRef(false);
+  const kickingSessionRef = useRef(false);
+  const [sessionReadyUid, setSessionReadyUid] = useState(null);
 
   const openAuthModal = useCallback(
     (tab = 'signin', notice = '') => {
@@ -104,34 +182,127 @@ export function AuthProvider({ children }) {
     setAuthModalNotice('');
   }, []);
 
-  const loadAccountData = useCallback(async (firebaseUser) => {
-    if (!firebaseUser) {
-      setProfile(null);
-      setIsAdmin(false);
-      setAccessRequest(null);
-      setMasteredVerbs([]);
-      setCompletedLessons([]);
-      return;
-    }
-
-    setProfileLoading(true);
-    setAuthError('');
+  const forceSignOutWithNotice = useCallback(async (uid, noticeText) => {
+    if (kickingSessionRef.current) return;
+    kickingSessionRef.current = true;
+    if (uid) clearLocalSessionId(uid);
+    setSessionReadyUid(null);
+    setProfile(null);
+    setIsAdmin(false);
+    setAccessRequest(null);
+    setMasteredVerbs([]);
+    setCompletedLessons([]);
+    setUser(null);
     try {
-      const uid = firebaseUser.uid;
-      const email = (firebaseUser.email || '').trim().toLowerCase();
-      const verified = Boolean(firebaseUser.emailVerified);
+      await signOut(auth);
+    } catch {
+      // Ignore sign-out errors
+    } finally {
+      kickingSessionRef.current = false;
+    }
+    setAuthError('');
+    setAuthModalNotice(noticeText);
+    setAuthModalTab('signin');
+    setAuthModalOpen(true);
+  }, []);
 
-      // Check admin status (bootstrapped verified owner email OR /admins/{uid})
-      let adminFlag = verified && email === ADMIN_EMAIL.toLowerCase();
-      if (!adminFlag && verified) {
-        try {
-          const adminSnap = await getDoc(doc(db, 'admins', uid));
-          if (adminSnap.exists()) adminFlag = true;
-        } catch {
-          // Non-admin user without admin doc
-        }
+  const claimActiveSession = useCallback(async (firebaseUser) => {
+    const uid = firebaseUser.uid;
+    const newSessionId = generateSessionId();
+    claimingSessionRef.current = true;
+    writeLocalSessionId(uid, newSessionId);
+    try {
+      await setDoc(doc(db, 'userSessions', uid), {
+        userId: uid,
+        activeSessionId: newSessionId,
+        deviceLabel: getDeviceLabel(),
+        revokedByAdmin: false,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `userSessions/${uid}`);
+    } finally {
+      claimingSessionRef.current = false;
+    }
+  }, []);
+
+  const loadAccountData = useCallback(
+    async (firebaseUser) => {
+      if (!firebaseUser) {
+        setProfile(null);
+        setIsAdmin(false);
+        setAccessRequest(null);
+        setMasteredVerbs([]);
+        setCompletedLessons([]);
+        setSessionReadyUid(null);
+        return false;
       }
-      setIsAdmin(adminFlag);
+
+      setProfileLoading(true);
+      setAuthError('');
+      try {
+        const uid = firebaseUser.uid;
+        const email = (firebaseUser.email || '').trim().toLowerCase();
+        const verified = Boolean(firebaseUser.emailVerified);
+
+        // Check admin status (bootstrapped verified owner email OR /admins/{uid})
+        let adminFlag = verified && email === ADMIN_EMAIL.toLowerCase();
+        if (!adminFlag && verified) {
+          try {
+            const adminSnap = await getDoc(doc(db, 'admins', uid));
+            if (adminSnap.exists()) adminFlag = true;
+          } catch {
+            // Non-admin user without admin doc
+          }
+        }
+        setIsAdmin(adminFlag);
+
+        // Single-device session lock enforcement for student accounts (admins exempt)
+        if (verified && !adminFlag) {
+          if (isFreshSignInRef.current) {
+            await claimActiveSession(firebaseUser);
+            isFreshSignInRef.current = false;
+          } else {
+            const localSessionId = readLocalSessionId(uid);
+            let sessionSnap = null;
+            try {
+              sessionSnap = await getDoc(doc(db, 'userSessions', uid));
+            } catch (err) {
+              handleFirestoreError(err, OperationType.GET, `userSessions/${uid}`);
+            }
+
+            if (!sessionSnap || !sessionSnap.exists()) {
+              await claimActiveSession(firebaseUser);
+            } else {
+              const sData = sessionSnap.data();
+              if (sData.revokedByAdmin || sData.activeSessionId === 'revoked') {
+                await forceSignOutWithNotice(
+                  uid,
+                  'Your session was reset by your instructor. Please sign in again to continue.'
+                );
+                return false;
+              }
+              if (!localSessionId) {
+                await forceSignOutWithNotice(
+                  uid,
+                  'Please sign in again to activate this device. Only one active device is allowed per student account.'
+                );
+                return false;
+              }
+              if (sData.activeSessionId && sData.activeSessionId !== localSessionId) {
+                await forceSignOutWithNotice(
+                  uid,
+                  'You were signed out because your account was signed in on another device.'
+                );
+                return false;
+              }
+            }
+          }
+          setSessionReadyUid(uid);
+        } else {
+          isFreshSignInRef.current = false;
+          setSessionReadyUid(null);
+        }
 
       // Ensure user profile exists
       const userRef = doc(db, 'users', uid);
@@ -192,13 +363,16 @@ export function AuthProvider({ children }) {
       }
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Unable to load your account right now.');
+      return false;
     } finally {
       setProfileLoading(false);
     }
-  }, []);
+    return true;
+  }, [claimActiveSession, forceSignOutWithNotice]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (kickingSessionRef.current) return;
       // Keep unverified email/password accounts strictly out of signed-in app state & Firestore
       if (isUnverifiedPasswordUser(firebaseUser)) {
         setPendingVerificationEmail(firebaseUser.email || '');
@@ -209,20 +383,60 @@ export function AuthProvider({ children }) {
       }
 
       setPendingVerificationEmail('');
-      setUser(firebaseUser);
-      await loadAccountData(firebaseUser);
+      const ok = await loadAccountData(firebaseUser);
+      if (firebaseUser && !ok) {
+        setUser(null);
+      } else {
+        setUser(firebaseUser);
+      }
       setAuthReady(true);
     });
     return unsub;
   }, [loadAccountData]);
 
+  // Live single-device watcher: kicks out older browser immediately when a new login or instructor reset happens
+  useEffect(() => {
+    if (!user || isAdmin || sessionReadyUid !== user.uid) return undefined;
+    const uid = user.uid;
+    const sessionRef = doc(db, 'userSessions', uid);
+    const unsubscribe = onSnapshot(
+      sessionRef,
+      (snap) => {
+        if (!snap.exists() || snap.metadata.hasPendingWrites || claimingSessionRef.current) {
+          return;
+        }
+        const data = snap.data();
+        if (data.revokedByAdmin || data.activeSessionId === 'revoked') {
+          forceSignOutWithNotice(
+            uid,
+            'Your session was reset by your instructor. Please sign in again to continue.'
+          ).catch(() => {});
+          return;
+        }
+        const localToken = readLocalSessionId(uid);
+        if (data.activeSessionId && (!localToken || data.activeSessionId !== localToken)) {
+          forceSignOutWithNotice(
+            uid,
+            'You were signed out because your account was signed in on another device.'
+          ).catch(() => {});
+        }
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.GET, `userSessions/${uid}`);
+      }
+    );
+    return unsubscribe;
+  }, [user, isAdmin, sessionReadyUid, forceSignOutWithNotice]);
+
   const signInWithGoogle = useCallback(async () => {
     setAuthError('');
+    isFreshSignInRef.current = true;
     try {
       await signInWithPopup(auth, googleProvider);
       setAuthModalOpen(false);
       setAuthModalNotice('');
     } catch (err) {
+      isFreshSignInRef.current = false;
       if (err?.code === 'auth/popup-closed-by-user') return;
       const message = formatAuthError(err);
       setAuthError(message);
@@ -263,12 +477,16 @@ export function AuthProvider({ children }) {
         }
         // Force refresh ID token so Firestore rules see email_verified == true immediately
         await cred.user.getIdToken(true);
+        isFreshSignInRef.current = true;
         setPendingVerificationEmail('');
-        setUser(cred.user);
-        await loadAccountData(cred.user);
-        setAuthModalOpen(false);
-        setAuthModalNotice('');
+        const ok = await loadAccountData(cred.user);
+        setUser(ok ? cred.user : null);
+        if (ok) {
+          setAuthModalOpen(false);
+          setAuthModalNotice('');
+        }
       } catch (err) {
+        isFreshSignInRef.current = false;
         if (err instanceof Error && err.message.startsWith('Please verify your email')) {
           throw err;
         }
@@ -339,12 +557,15 @@ export function AuthProvider({ children }) {
   const signOutUser = useCallback(async () => {
     setAuthError('');
     setPendingVerificationEmail('');
+    const currentUid = auth.currentUser?.uid || user?.uid;
+    if (currentUid) clearLocalSessionId(currentUid);
+    setSessionReadyUid(null);
     try {
       await signOut(auth);
     } catch (err) {
       setAuthError(err?.message || 'Could not sign out.');
     }
-  }, []);
+  }, [user?.uid]);
 
   const refreshProfile = useCallback(async () => {
     if (auth.currentUser) {
@@ -410,6 +631,30 @@ export function AuthProvider({ children }) {
     [masteredVerbs, completedLessons, user, persistProgress]
   );
 
+  const accessExpiresAt = profile?.accessExpiresAt || null;
+  const accessExpiresAtMs = toMillis(accessExpiresAt);
+  const isAccessExpired =
+    !isAdmin &&
+    profile?.membershipStatus === 'paid' &&
+    accessExpiresAtMs !== null &&
+    accessExpiresAtMs <= nowMs;
+  const isPaid = isAdmin || (profile?.membershipStatus === 'paid' && !isAccessExpired);
+
+  // If paid access is scheduled to end while the tab stays open (within 24h), refresh UI automatically
+  useEffect(() => {
+    if (isAdmin || profile?.membershipStatus !== 'paid' || accessExpiresAtMs === null) {
+      return undefined;
+    }
+    const remainingMs = accessExpiresAtMs - Date.now();
+    if (remainingMs <= 0 || remainingMs > 86_400_000) {
+      return undefined;
+    }
+    const timerId = window.setTimeout(() => {
+      setNowMs(Date.now());
+    }, remainingMs + 500);
+    return () => window.clearTimeout(timerId);
+  }, [isAdmin, profile?.membershipStatus, accessExpiresAtMs]);
+
   const submitAccessRequest = useCallback(
     async ({ message = '', paymentReference = '' }) => {
       if (!user || !profile) throw new Error('Please sign in first.');
@@ -444,7 +689,7 @@ export function AuthProvider({ children }) {
         });
       }
 
-      if (profile.membershipStatus === 'free') {
+      if (profile.membershipStatus === 'free' || isAccessExpired) {
         batch.update(userRef, {
           membershipStatus: 'pending',
           updatedAt: serverTimestamp(),
@@ -458,10 +703,8 @@ export function AuthProvider({ children }) {
         handleFirestoreError(err, OperationType.WRITE, `accessRequests/${uid}`);
       }
     },
-    [user, profile, accessRequest, refreshProfile]
+    [user, profile, accessRequest, isAccessExpired, refreshProfile]
   );
-
-  const isPaid = isAdmin || profile?.membershipStatus === 'paid';
 
   const value = {
     authReady,
@@ -470,6 +713,9 @@ export function AuthProvider({ children }) {
     profileLoading,
     isAdmin,
     isPaid,
+    isAccessExpired,
+    accessExpiresAt,
+    accessExpiresAtMs,
     accessRequest,
     masteredVerbs,
     completedLessons,

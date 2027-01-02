@@ -10,6 +10,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
@@ -21,6 +22,7 @@ import {
   Eye,
   ListOrdered,
   Lock,
+  LogOut,
   Plus,
   Search,
   Star,
@@ -37,6 +39,8 @@ import { RichNoteRenderer } from './RichNoteRenderer';
 import { CrimsonWave } from './BrandMark';
 import { LessonMediaEditor } from './LessonMediaEditor';
 import { ModuleEditorCard } from './ModuleEditorCard';
+import { InstructorQuizReview } from './InstructorQuizReview';
+import { InstructorActivityTracker } from './InstructorActivityTracker';
 import {
   deletePdfChunks,
   formatLessonPdfFileName,
@@ -89,14 +93,68 @@ const EMPTY_LESSON = {
   mistakeWhy: '',
 };
 
+function toMillis(ts) {
+  if (!ts) return null;
+  if (typeof ts.toMillis === 'function') return ts.toMillis();
+  if (typeof ts.seconds === 'number') return ts.seconds * 1000;
+  if (ts instanceof Date) return ts.getTime();
+  const parsed = new Date(ts).getTime();
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
 function formatDate(ts) {
-  if (!ts) return '—';
+  const ms = toMillis(ts);
+  if (ms === null) return '—';
   try {
-    const d = typeof ts.toDate === 'function' ? ts.toDate() : new Date(ts);
-    return d.toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric' });
+    return new Date(ms).toLocaleDateString('en-CA', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
   } catch {
     return '—';
   }
+}
+
+function toDateInputValue(ts) {
+  const ms = toMillis(ts);
+  if (ms === null) return '';
+  const d = new Date(ms);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function addDaysToDateInput(days) {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function parseEndOfDayTimestamp(dateStr) {
+  if (!dateStr) return null;
+  const parts = String(dateStr).split('-').map((n) => parseInt(n, 10));
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return null;
+  const [y, m, d] = parts;
+  const dt = new Date(y, m - 1, d, 23, 59, 59, 999);
+  if (Number.isNaN(dt.getTime())) return null;
+  return Timestamp.fromDate(dt);
+}
+
+function isStudentExpired(student, nowMs = Date.now()) {
+  if (!student || student.membershipStatus !== 'paid') return false;
+  const ms = toMillis(student.accessExpiresAt);
+  return ms !== null && ms <= nowMs;
+}
+
+function getDaysRemaining(student, nowMs = Date.now()) {
+  const ms = toMillis(student?.accessExpiresAt);
+  if (ms === null) return null;
+  return Math.ceil((ms - nowMs) / 86_400_000);
 }
 
 export function InstructorView({ modules, lessons, onCatalogChanged }) {
@@ -107,15 +165,22 @@ export function InstructorView({ modules, lessons, onCatalogChanged }) {
   // Students & requests state
   const [students, setStudents] = useState([]);
   const [requestsMap, setRequestsMap] = useState({});
+  const [sessionsMap, setSessionsMap] = useState({});
   const [studentsLoading, setStudentsLoading] = useState(false);
   const [studentSearch, setStudentSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [batchDrafts, setBatchDrafts] = useState({});
+  const [expiryDrafts, setExpiryDrafts] = useState({});
   const [updatingUid, setUpdatingUid] = useState(null);
 
   // Progress state
   const [allAttempts, setAllAttempts] = useState([]);
   const [progressLoading, setProgressLoading] = useState(false);
+
+  // Student activity tracking state
+  const [activities, setActivities] = useState([]);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityLoaded, setActivityLoaded] = useState(false);
 
   // Curriculum editor state
   const [moduleForm, setModuleForm] = useState(EMPTY_MODULE);
@@ -181,28 +246,44 @@ export function InstructorView({ modules, lessons, onCatalogChanged }) {
     if (!isAdmin) return;
     setStudentsLoading(true);
     try {
-      const [usersSnap, reqSnap] = await Promise.all([
+      const [usersSnap, reqSnap, sessSnap] = await Promise.all([
         getDocs(query(collection(db, 'users'), limit(150))),
         getDocs(query(collection(db, 'accessRequests'), limit(150))),
+        getDocs(query(collection(db, 'userSessions'), limit(150))),
       ]);
       const usersList = usersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const nowMs = Date.now();
       usersList.sort((a, b) => {
-        const order = { pending: 0, free: 1, paid: 2 };
-        return (order[a.membershipStatus] ?? 9) - (order[b.membershipStatus] ?? 9);
+        const rank = (u) => {
+          if (u.membershipStatus === 'pending') return 0;
+          if (isStudentExpired(u, nowMs)) return 1;
+          if (u.membershipStatus === 'free') return 2;
+          return 3;
+        };
+        return rank(a) - rank(b);
       });
       setStudents(usersList);
 
       const drafts = {};
+      const expDrafts = {};
       usersList.forEach((u) => {
         drafts[u.uid] = u.batchName || '';
+        expDrafts[u.uid] = toDateInputValue(u.accessExpiresAt);
       });
       setBatchDrafts(drafts);
+      setExpiryDrafts(expDrafts);
 
       const map = {};
       reqSnap.docs.forEach((d) => {
         map[d.id] = d.data();
       });
       setRequestsMap(map);
+
+      const sMap = {};
+      sessSnap.docs.forEach((d) => {
+        sMap[d.id] = d.data();
+      });
+      setSessionsMap(sMap);
     } catch (err) {
       showMessage('error', 'Could not load students list.');
       handleFirestoreError(err, OperationType.LIST, 'users');
@@ -216,7 +297,7 @@ export function InstructorView({ modules, lessons, onCatalogChanged }) {
     setProgressLoading(true);
     try {
       const snap = await getDocs(
-        query(collection(db, 'quizAttempts'), orderBy('createdAt', 'desc'), limit(100))
+        query(collection(db, 'quizAttempts'), orderBy('createdAt', 'desc'), limit(150))
       );
       setAllAttempts(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
     } catch (err) {
@@ -227,20 +308,45 @@ export function InstructorView({ modules, lessons, onCatalogChanged }) {
     }
   }, [isAdmin]);
 
+  const loadActivity = useCallback(async () => {
+    if (!isAdmin) return;
+    setActivityLoading(true);
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'studentActivity'), orderBy('createdAt', 'desc'), limit(200))
+      );
+      setActivities(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      setActivityLoaded(true);
+    } catch (err) {
+      showMessage('error', 'Could not load student activity feed.');
+      handleFirestoreError(err, OperationType.LIST, 'studentActivity');
+    } finally {
+      setActivityLoading(false);
+    }
+  }, [isAdmin]);
+
   useEffect(() => {
     if (!isAdmin) return;
     loadStudents().catch(() => {});
     loadProgress().catch(() => {});
   }, [isAdmin, loadStudents, loadProgress]);
 
+  useEffect(() => {
+    if (!isAdmin || tab !== 'activity' || activityLoaded) return;
+    loadActivity().catch(() => {});
+  }, [isAdmin, tab, activityLoaded, loadActivity]);
+
   const handleSetMembership = async (student, nextStatus) => {
     setUpdatingUid(student.uid);
     const batchName = String(batchDrafts[student.uid] ?? student.batchName ?? '').trim().slice(0, 80);
+    const draftDateStr = String(expiryDrafts[student.uid] ?? '').trim();
+    const nextExpiry = nextStatus === 'paid' ? parseEndOfDayTimestamp(draftDateStr) : null;
     try {
       const batch = writeBatch(db);
       batch.update(doc(db, 'users', student.uid), {
         membershipStatus: nextStatus,
         batchName,
+        accessExpiresAt: nextExpiry,
         updatedAt: serverTimestamp(),
       });
       if (requestsMap[student.uid]) {
@@ -253,7 +359,9 @@ export function InstructorView({ modules, lessons, onCatalogChanged }) {
       showMessage(
         'success',
         nextStatus === 'paid'
-          ? `Approved paid access for ${student.displayName}.`
+          ? nextExpiry
+            ? `Approved paid access for ${student.displayName} until ${formatDate(nextExpiry)}.`
+            : `Approved paid access for ${student.displayName} (no expiry).`
           : `Updated access status for ${student.displayName} to ${nextStatus}.`
       );
       await loadStudents();
@@ -278,6 +386,61 @@ export function InstructorView({ modules, lessons, onCatalogChanged }) {
     } catch (err) {
       showMessage('error', 'Failed to save batch label.');
       handleFirestoreError(err, OperationType.UPDATE, `users/${student.uid}`);
+    } finally {
+      setUpdatingUid(null);
+    }
+  };
+
+  const handleSaveExpiry = async (student) => {
+    setUpdatingUid(student.uid);
+    const draftDateStr = String(expiryDrafts[student.uid] ?? '').trim();
+    const nextExpiry = parseEndOfDayTimestamp(draftDateStr);
+    try {
+      await updateDoc(doc(db, 'users', student.uid), {
+        accessExpiresAt: nextExpiry,
+        updatedAt: serverTimestamp(),
+      });
+      showMessage(
+        'success',
+        nextExpiry
+          ? `Subscription end date set to ${formatDate(nextExpiry)} for ${student.displayName}.`
+          : `Cleared subscription end date for ${student.displayName} (no expiry).`
+      );
+      await loadStudents();
+    } catch (err) {
+      showMessage('error', 'Failed to save subscription end date.');
+      handleFirestoreError(err, OperationType.UPDATE, `users/${student.uid}`);
+    } finally {
+      setUpdatingUid(null);
+    }
+  };
+
+  const handleQuickExpiry = (studentUid, days) => {
+    setExpiryDrafts((prev) => ({
+      ...prev,
+      [studentUid]: days === null ? '' : addDaysToDateInput(days),
+    }));
+  };
+
+  const handleResetSession = async (student) => {
+    setUpdatingUid(student.uid);
+    const prevSession = sessionsMap[student.uid];
+    try {
+      await setDoc(doc(db, 'userSessions', student.uid), {
+        userId: student.uid,
+        activeSessionId: 'revoked',
+        deviceLabel: String(prevSession?.deviceLabel || '').slice(0, 120),
+        revokedByAdmin: true,
+        updatedAt: serverTimestamp(),
+      });
+      showMessage(
+        'success',
+        `Signed out all active devices for ${student.displayName}. They will need to sign in again.`
+      );
+      await loadStudents();
+    } catch (err) {
+      showMessage('error', 'Failed to reset student session.');
+      handleFirestoreError(err, OperationType.WRITE, `userSessions/${student.uid}`);
     } finally {
       setUpdatingUid(null);
     }
@@ -661,11 +824,17 @@ export function InstructorView({ modules, lessons, onCatalogChanged }) {
             ),
           ].slice(0, 5);
 
+          const promptEn = String(raw.promptEn || '').trim().slice(0, 500);
+          const correctEn = String(raw.correctEn || '').trim().slice(0, 220);
+
           sanitizedQuizQuestions.push({
             type: 'fill',
             prompt,
+            promptEn,
             options: [],
+            optionTranslations: {},
             correct,
+            correctEn,
             acceptedAnswers,
             hint: String(raw.hint || '').trim().slice(0, 140),
             focus: String(raw.focus || 'Practice').trim().slice(0, 80) || 'Practice',
@@ -686,11 +855,26 @@ export function InstructorView({ modules, lessons, onCatalogChanged }) {
             return;
           }
 
+          const rawOptMap =
+            raw.optionTranslations && typeof raw.optionTranslations === 'object'
+              ? raw.optionTranslations
+              : {};
+          const optionTranslations = {};
+          uniqueOptions.forEach((opt) => {
+            const gloss = String(rawOptMap[opt] || '').trim().slice(0, 220);
+            if (gloss) optionTranslations[opt] = gloss;
+          });
+          const promptEn = String(raw.promptEn || '').trim().slice(0, 500);
+          const correctEn = String(raw.correctEn || '').trim().slice(0, 220);
+
           sanitizedQuizQuestions.push({
             type: 'mcq',
             prompt,
+            promptEn,
             options: uniqueOptions,
+            optionTranslations,
             correct,
+            correctEn,
             acceptedAnswers: [],
             hint: '',
             focus: String(raw.focus || 'Practice').trim().slice(0, 80) || 'Practice',
@@ -971,8 +1155,14 @@ export function InstructorView({ modules, lessons, onCatalogChanged }) {
 
   const filteredStudents = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
+    const nowMs = Date.now();
     return students.filter((s) => {
-      if (statusFilter !== 'all' && s.membershipStatus !== statusFilter) return false;
+      const expired = isStudentExpired(s, nowMs);
+      if (statusFilter === 'expired' && !expired) return false;
+      if (statusFilter === 'paid' && !(s.membershipStatus === 'paid' && !expired)) return false;
+      if ((statusFilter === 'pending' || statusFilter === 'free') && s.membershipStatus !== statusFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
         (s.displayName || '').toLowerCase().includes(q) ||
@@ -983,27 +1173,15 @@ export function InstructorView({ modules, lessons, onCatalogChanged }) {
   }, [students, studentSearch, statusFilter]);
 
   const studentCounts = useMemo(() => {
+    const nowMs = Date.now();
     return {
       all: students.length,
       pending: students.filter((s) => s.membershipStatus === 'pending').length,
-      paid: students.filter((s) => s.membershipStatus === 'paid').length,
+      paid: students.filter((s) => s.membershipStatus === 'paid' && !isStudentExpired(s, nowMs)).length,
+      expired: students.filter((s) => isStudentExpired(s, nowMs)).length,
       free: students.filter((s) => s.membershipStatus === 'free').length,
     };
   }, [students]);
-
-  const topicAverages = useMemo(() => {
-    const map = {};
-    allAttempts.forEach((a) => {
-      if (!map[a.topicTitle]) map[a.topicTitle] = { count: 0, sum: 0 };
-      map[a.topicTitle].count += 1;
-      map[a.topicTitle].sum += a.percentage || 0;
-    });
-    return Object.entries(map).map(([topic, data]) => ({
-      topic,
-      count: data.count,
-      avg: Math.round(data.sum / data.count),
-    }));
-  }, [allAttempts]);
 
   if (!isAdmin) {
     return (
@@ -1035,11 +1213,12 @@ export function InstructorView({ modules, lessons, onCatalogChanged }) {
         </div>
 
         {/* Section Tabs */}
-        <div className="inline-flex bg-cream-soft border border-sand p-1 rounded-lg self-start md:self-auto">
+        <div className="inline-flex bg-cream-soft border border-sand p-1 rounded-lg self-start md:self-auto overflow-x-auto max-w-full">
           {[
             { id: 'students', label: `Students (${studentCounts.pending} pending)` },
             { id: 'curriculum', label: `Lessons & Topics (${lessons.length})` },
-            { id: 'progress', label: 'Quiz Progress' },
+            { id: 'progress', label: 'Quiz Review' },
+            { id: 'activity', label: 'Activity' },
           ].map((t) => (
             <button
               key={t.id}
@@ -1088,7 +1267,8 @@ export function InstructorView({ modules, lessons, onCatalogChanged }) {
               {[
                 { id: 'all', label: `All (${studentCounts.all})` },
                 { id: 'pending', label: `Pending (${studentCounts.pending})` },
-                { id: 'paid', label: `Paid (${studentCounts.paid})` },
+                { id: 'paid', label: `Paid Active (${studentCounts.paid})` },
+                { id: 'expired', label: `Expired (${studentCounts.expired})` },
                 { id: 'free', label: `Free (${studentCounts.free})` },
               ].map((f) => (
                 <button
@@ -1120,41 +1300,137 @@ export function InstructorView({ modules, lessons, onCatalogChanged }) {
               <table className="w-full text-left text-sm">
                 <thead className="bg-cream-soft/70 border-b border-sand text-xs font-semibold text-ink-muted">
                   <tr>
-                    <th className="px-5 py-3">Student</th>
-                    <th className="px-5 py-3">Status</th>
-                    <th className="px-5 py-3">Batch Label</th>
-                    <th className="px-5 py-3">Access Request Note</th>
-                    <th className="px-5 py-3 text-right">Actions</th>
+                    <th className="px-4 py-3">Student</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Access Ends (Auto)</th>
+                    <th className="px-4 py-3">Batch Label</th>
+                    <th className="px-4 py-3">Request Note</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-sand">
                   {filteredStudents.map((s) => {
                     const req = requestsMap[s.uid];
+                    const sess = sessionsMap[s.uid];
+                    const hasActiveSession =
+                      Boolean(sess) &&
+                      !sess.revokedByAdmin &&
+                      sess.activeSessionId &&
+                      sess.activeSessionId !== 'revoked';
+                    const isSelf = s.uid === user?.uid;
                     const busy = updatingUid === s.uid;
+                    const expired = isStudentExpired(s);
+                    const daysLeft = getDaysRemaining(s);
+                    const savedExpiryStr = toDateInputValue(s.accessExpiresAt);
+                    const draftExpiryStr = expiryDrafts[s.uid] ?? '';
+                    const expiryDirty = draftExpiryStr !== savedExpiryStr;
                     return (
                       <tr key={s.uid} className="hover:bg-cream-soft/25 align-top">
-                        <td className="px-5 py-4">
+                        <td className="px-4 py-4">
                           <p className="font-semibold text-ink">{s.displayName}</p>
                           <p className="text-xs text-ink-muted">{s.email}</p>
+                          {!isSelf && sess && (
+                            <p
+                              className={`text-[11px] mt-1 font-mono tabular-nums ${
+                                hasActiveSession ? 'text-ink-subtle' : 'text-crimson'
+                              }`}
+                            >
+                              {hasActiveSession
+                                ? `Device: ${sess.deviceLabel || 'Web Browser'} · ${formatDate(sess.updatedAt)}`
+                                : `Session reset · ${formatDate(sess.updatedAt)}`}
+                            </p>
+                          )}
                         </td>
-                        <td className="px-5 py-4 whitespace-nowrap">
-                          <span
-                            className={`text-xs font-semibold ${
-                              s.membershipStatus === 'paid'
-                                ? 'text-pine'
-                                : s.membershipStatus === 'pending'
+                        <td className="px-4 py-4 whitespace-nowrap">
+                          <div className="space-y-0.5">
+                            <span
+                              className={`text-xs font-semibold ${
+                                expired
                                   ? 'text-crimson'
-                                  : 'text-ink-muted'
-                            }`}
-                          >
-                            {s.membershipStatus === 'paid'
-                              ? 'Paid Access'
-                              : s.membershipStatus === 'pending'
-                                ? 'Pending Approval'
-                                : 'Free Account'}
-                          </span>
+                                  : s.membershipStatus === 'paid'
+                                    ? 'text-pine'
+                                    : s.membershipStatus === 'pending'
+                                      ? 'text-crimson'
+                                      : 'text-ink-muted'
+                              }`}
+                            >
+                              {expired
+                                ? 'Access Expired'
+                                : s.membershipStatus === 'paid'
+                                  ? 'Paid Active'
+                                  : s.membershipStatus === 'pending'
+                                    ? 'Pending Approval'
+                                    : 'Free Account'}
+                            </span>
+                            {s.membershipStatus === 'paid' && (
+                              <p className="text-[11px] font-mono tabular-nums text-ink-subtle">
+                                {expired
+                                  ? `Ended ${formatDate(s.accessExpiresAt)}`
+                                  : daysLeft !== null
+                                    ? daysLeft <= 0
+                                      ? 'Ends today'
+                                      : `${daysLeft}d left`
+                                    : 'No expiry'}
+                              </p>
+                            )}
+                          </div>
                         </td>
-                        <td className="px-5 py-4">
+                        <td className="px-4 py-4 min-w-[230px]">
+                          <div className="space-y-1.5">
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="date"
+                                value={draftExpiryStr}
+                                onChange={(e) =>
+                                  setExpiryDrafts((prev) => ({
+                                    ...prev,
+                                    [s.uid]: e.target.value,
+                                  }))
+                                }
+                                aria-label={`Subscription end date for ${s.displayName}`}
+                                className="px-2 py-1 rounded border border-sand bg-cream/40 text-xs text-ink font-mono tabular-nums focus:border-royal dark:[color-scheme:dark]"
+                              />
+                              {s.membershipStatus === 'paid' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveExpiry(s)}
+                                  disabled={busy || !expiryDirty}
+                                  className={`px-2 py-1 rounded text-xs font-semibold transition-colors ${
+                                    expiryDirty
+                                      ? 'bg-royal text-white hover:bg-royal-dark'
+                                      : 'text-ink-subtle cursor-default'
+                                  } disabled:opacity-50`}
+                                >
+                                  Save
+                                </button>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px]">
+                              {[30, 90, 180].map((d) => (
+                                <button
+                                  key={d}
+                                  type="button"
+                                  onClick={() => handleQuickExpiry(s.uid, d)}
+                                  disabled={busy}
+                                  className="text-royal hover:underline underline-offset-2 font-medium"
+                                >
+                                  +{d}d
+                                </button>
+                              ))}
+                              {draftExpiryStr && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleQuickExpiry(s.uid, null)}
+                                  disabled={busy}
+                                  className="text-ink-subtle hover:text-crimson font-medium"
+                                >
+                                  No expiry
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-4 py-4">
                           <div className="flex items-center gap-1.5">
                             <input
                               type="text"
@@ -1167,6 +1443,7 @@ export function InstructorView({ modules, lessons, onCatalogChanged }) {
                               className="w-28 px-2.5 py-1 rounded border border-sand bg-cream/40 text-xs text-ink focus:border-royal"
                             />
                             <button
+                              type="button"
                               onClick={() => handleSaveBatch(s)}
                               disabled={busy}
                               className="px-2 py-1 rounded text-xs font-medium text-royal hover:bg-royal-soft transition-colors"
@@ -1175,7 +1452,7 @@ export function InstructorView({ modules, lessons, onCatalogChanged }) {
                             </button>
                           </div>
                         </td>
-                        <td className="px-5 py-4 max-w-xs">
+                        <td className="px-4 py-4 max-w-[200px]">
                           {req ? (
                             <div className="text-xs space-y-0.5">
                               {req.paymentReference && (
@@ -1187,26 +1464,63 @@ export function InstructorView({ modules, lessons, onCatalogChanged }) {
                             <span className="text-xs text-ink-subtle">—</span>
                           )}
                         </td>
-                        <td className="px-5 py-4 text-right whitespace-nowrap">
-                          {s.membershipStatus !== 'paid' ? (
-                            <button
-                              onClick={() => handleSetMembership(s, 'paid')}
-                              disabled={busy}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-pine text-white text-xs font-semibold hover:opacity-90 disabled:opacity-60 transition-opacity"
-                            >
-                              <UserCheck className="w-3.5 h-3.5" />
-                              Approve Paid
-                            </button>
-                          ) : (
-                            <button
-                              onClick={() => handleSetMembership(s, 'free')}
-                              disabled={busy}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sand text-xs font-semibold text-ink-muted hover:text-crimson hover:border-crimson disabled:opacity-60 transition-colors"
-                            >
-                              <UserX className="w-3.5 h-3.5" />
-                              Revoke
-                            </button>
-                          )}
+                        <td className="px-4 py-4 text-right whitespace-nowrap">
+                          <div className="inline-flex flex-col items-end gap-1.5">
+                            {s.membershipStatus !== 'paid' ? (
+                              <button
+                                type="button"
+                                onClick={() => handleSetMembership(s, 'paid')}
+                                disabled={busy}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-pine text-white text-xs font-semibold hover:opacity-90 disabled:opacity-60 transition-opacity"
+                              >
+                                <UserCheck className="w-3.5 h-3.5" />
+                                Approve Paid
+                              </button>
+                            ) : expired ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleSetMembership(s, 'paid')}
+                                  disabled={busy}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-pine text-white text-xs font-semibold hover:opacity-90 disabled:opacity-60 transition-opacity"
+                                >
+                                  <UserCheck className="w-3.5 h-3.5" />
+                                  Renew Paid
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSetMembership(s, 'free')}
+                                  disabled={busy}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-sand text-xs font-semibold text-ink-muted hover:text-crimson hover:border-crimson disabled:opacity-60 transition-colors"
+                                >
+                                  <UserX className="w-3.5 h-3.5" />
+                                  Revoke
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleSetMembership(s, 'free')}
+                                disabled={busy}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sand text-xs font-semibold text-ink-muted hover:text-crimson hover:border-crimson disabled:opacity-60 transition-colors"
+                              >
+                                <UserX className="w-3.5 h-3.5" />
+                                Revoke
+                              </button>
+                            )}
+                            {!isSelf && hasActiveSession && (
+                              <button
+                                type="button"
+                                onClick={() => handleResetSession(s)}
+                                disabled={busy}
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-muted hover:text-crimson transition-colors disabled:opacity-50"
+                                title="Sign out this student from all active devices"
+                              >
+                                <LogOut className="w-3 h-3" />
+                                Reset Session
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1872,71 +2186,23 @@ export function InstructorView({ modules, lessons, onCatalogChanged }) {
         </div>
       )}
 
-      {/* TAB 3: QUIZ PROGRESS INSIGHTS */}
+      {/* TAB 3: QUIZ REVIEW (PER-STUDENT SCORES & ANSWERS) */}
       {tab === 'progress' && (
-        <div className="space-y-6">
-          {topicAverages.length > 0 && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              {topicAverages.map((item) => (
-                <div key={item.topic} className="bg-white border border-sand rounded-xl p-5">
-                  <p className="text-xs text-ink-muted font-medium truncate">{item.topic}</p>
-                  <p className="font-mono tabular-nums text-2xl font-semibold text-royal mt-1">
-                    {item.avg}%
-                  </p>
-                  <p className="text-xs text-ink-subtle mt-0.5 font-mono tabular-nums">
-                    {item.count} {item.count === 1 ? 'attempt' : 'attempts'}
-                  </p>
-                </div>
-              ))}
-            </div>
-          )}
+        <InstructorQuizReview
+          attempts={allAttempts}
+          loading={progressLoading}
+          onRefresh={() => loadProgress().catch(() => {})}
+          students={students}
+        />
+      )}
 
-          {progressLoading ? (
-            <div className="h-48 bg-white border border-sand rounded-xl animate-pulse" />
-          ) : allAttempts.length === 0 ? (
-            <div className="bg-white border border-sand rounded-xl p-10 text-center space-y-2">
-              <p className="font-display text-xl text-royal">No student quiz attempts yet</p>
-              <p className="text-sm text-ink-muted">
-                As signed-in learners finish quizzes, their scores and missed topics appear here.
-              </p>
-            </div>
-          ) : (
-            <div className="bg-white border border-sand rounded-xl overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-cream-soft/70 border-b border-sand text-xs font-semibold text-ink-muted">
-                  <tr>
-                    <th className="px-5 py-3">Date</th>
-                    <th className="px-5 py-3">Student</th>
-                    <th className="px-5 py-3">Topic</th>
-                    <th className="px-5 py-3">Score</th>
-                    <th className="px-5 py-3">Missed Focus</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-sand">
-                  {allAttempts.map((a) => (
-                    <tr key={a.id} className="hover:bg-cream-soft/25">
-                      <td className="px-5 py-3.5 font-mono tabular-nums text-xs text-ink-muted whitespace-nowrap">
-                        {formatDate(a.createdAt)}
-                      </td>
-                      <td className="px-5 py-3.5 font-semibold text-ink">{a.studentName}</td>
-                      <td className="px-5 py-3.5 text-ink-muted">{a.topicTitle}</td>
-                      <td
-                        className={`px-5 py-3.5 font-mono tabular-nums font-semibold whitespace-nowrap ${
-                          a.percentage >= 70 ? 'text-pine' : a.percentage >= 50 ? 'text-royal' : 'text-crimson'
-                        }`}
-                      >
-                        {a.score}/{a.totalQuestions} ({a.percentage}%)
-                      </td>
-                      <td className="px-5 py-3.5 text-xs text-ink-muted max-w-xs truncate">
-                        {a.weakVerbs?.length > 0 ? a.weakVerbs.join(' · ') : 'None'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+      {/* TAB 4: STUDENT ACTIVITY TRACKER */}
+      {tab === 'activity' && (
+        <InstructorActivityTracker
+          activities={activities}
+          loading={activityLoading}
+          onRefresh={() => loadActivity().catch(() => {})}
+        />
       )}
 
       {/* Confirm Delete Modal */}

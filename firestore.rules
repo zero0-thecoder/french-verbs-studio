@@ -39,10 +39,18 @@ service cloud.firestore {
       );
     }
 
+    function isPaidAndNotExpired(userData) {
+      return userData.membershipStatus == 'paid' && (
+        !('accessExpiresAt' in userData) ||
+        userData.accessExpiresAt == null ||
+        userData.accessExpiresAt > request.time
+      );
+    }
+
     function isPaidUser() {
       return isVerified() &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.membershipStatus == 'paid';
+        isPaidAndNotExpired(get(/databases/$(database)/documents/users/$(request.auth.uid)).data);
     }
 
     function isValidSkill(val) {
@@ -68,7 +76,7 @@ service cloud.firestore {
 
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'membershipStatus', 'batchName', 'adminNote', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'membershipStatus', 'batchName', 'adminNote', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'membershipStatus', 'batchName', 'adminNote', 'accessExpiresAt', 'createdAt', 'updatedAt']) &&
         isValidId(data.uid) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
@@ -76,6 +84,7 @@ service cloud.firestore {
         data.membershipStatus is string && data.membershipStatus in ['free', 'pending', 'paid'] &&
         data.batchName is string && data.batchName.size() <= 80 &&
         data.adminNote is string && data.adminNote.size() <= 500 &&
+        (!('accessExpiresAt' in data) || data.accessExpiresAt == null || data.accessExpiresAt is timestamp) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -144,7 +153,7 @@ service cloud.firestore {
         (!('practicePdfSize' in data) || (data.practicePdfSize is int && data.practicePdfSize >= 0 && data.practicePdfSize <= 10485760)) &&
         (!('practicePdfChunks' in data) || (data.practicePdfChunks is int && data.practicePdfChunks >= 0 && data.practicePdfChunks <= 20)) &&
         (!('hasLiveQuiz' in data) || data.hasLiveQuiz is bool) &&
-        (!('liveQuizCount' in data) || (data.liveQuizCount is int && data.liveQuizCount >= 0 && data.liveQuizCount <= 40)) &&
+        (!('liveQuizCount' in data) || (data.liveQuizCount is int && data.liveQuizCount >= 0 && data.liveQuizCount <= 120)) &&
         isValidId(data.createdBy) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -175,7 +184,7 @@ service cloud.firestore {
         isValidAccessTier(data.accessTier) &&
         data.isPublished is bool &&
         data.sourceFileName is string && data.sourceFileName.size() <= 200 &&
-        data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 40 &&
+        data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 120 &&
         data.questions[0] is map &&
         (!('type' in data.questions[0]) || (data.questions[0].type is string && data.questions[0].type in ['mcq', 'fill'])) &&
         data.questions[0].prompt is string && data.questions[0].prompt.size() >= 1 && data.questions[0].prompt.size() <= 500 &&
@@ -199,9 +208,23 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidQuizResponseItem(item) {
+      return item is map &&
+        item.keys().hasAll(['prompt', 'studentAnswer', 'correctAnswer', 'isCorrect']) &&
+        item.keys().hasOnly(['prompt', 'studentAnswer', 'correctAnswer', 'isCorrect', 'focus', 'promptEn', 'correctEn', 'explanation']) &&
+        item.prompt is string && item.prompt.size() >= 1 && item.prompt.size() <= 300 &&
+        item.studentAnswer is string && item.studentAnswer.size() <= 220 &&
+        item.correctAnswer is string && item.correctAnswer.size() <= 220 &&
+        item.isCorrect is bool &&
+        (!('focus' in item) || (item.focus is string && item.focus.size() <= 80)) &&
+        (!('promptEn' in item) || (item.promptEn is string && item.promptEn.size() <= 300)) &&
+        (!('correctEn' in item) || (item.correctEn is string && item.correctEn.size() <= 200)) &&
+        (!('explanation' in item) || (item.explanation is string && item.explanation.size() <= 400));
+    }
+
     function isValidQuizAttempt(data) {
       return data.keys().hasAll(['userId', 'studentName', 'topicId', 'topicTitle', 'score', 'totalQuestions', 'percentage', 'weakVerbs', 'createdAt']) &&
-        data.keys().hasOnly(['userId', 'studentName', 'topicId', 'topicTitle', 'score', 'totalQuestions', 'percentage', 'weakVerbs', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'studentName', 'topicId', 'topicTitle', 'score', 'totalQuestions', 'percentage', 'weakVerbs', 'responses', 'createdAt']) &&
         isValidId(data.userId) &&
         data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120 &&
         isValidId(data.topicId) &&
@@ -211,6 +234,25 @@ service cloud.firestore {
         data.score <= data.totalQuestions &&
         data.percentage is int && data.percentage >= 0 && data.percentage <= 100 &&
         isValidStringArray(data.weakVerbs, 20) &&
+        (!('responses' in data) || (
+          data.responses is list &&
+          data.responses.size() <= 120 &&
+          (data.responses.size() == 0 || isValidQuizResponseItem(data.responses[0]))
+        )) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidStudentActivity(data) {
+      return data.keys().hasAll(['userId', 'studentName', 'studentEmail', 'eventType', 'targetId', 'targetTitle', 'category', 'detail', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'studentName', 'studentEmail', 'eventType', 'targetId', 'targetTitle', 'category', 'detail', 'createdAt']) &&
+        isValidId(data.userId) &&
+        data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120 &&
+        data.studentEmail is string && data.studentEmail.size() >= 3 && data.studentEmail.size() <= 200 &&
+        data.eventType is string && data.eventType in ['lesson_view', 'pdf_view', 'quiz_start', 'quiz_complete', 'verb_section'] &&
+        data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+        data.targetTitle is string && data.targetTitle.size() >= 1 && data.targetTitle.size() <= 160 &&
+        data.category is string && data.category.size() <= 60 &&
+        data.detail is string && data.detail.size() <= 240 &&
         data.createdAt is timestamp;
     }
 
@@ -220,6 +262,16 @@ service cloud.firestore {
         isValidId(data.userId) &&
         isValidStringArray(data.masteredVerbs, 150) &&
         isValidStringArray(data.completedLessons, 200) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserSession(data) {
+      return data.keys().hasAll(['userId', 'activeSessionId', 'deviceLabel', 'revokedByAdmin', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'activeSessionId', 'deviceLabel', 'revokedByAdmin', 'updatedAt']) &&
+        isValidId(data.userId) &&
+        isValidId(data.activeSessionId) &&
+        data.deviceLabel is string && data.deviceLabel.size() <= 120 &&
+        data.revokedByAdmin is bool &&
         data.updatedAt is timestamp;
     }
 
@@ -244,7 +296,8 @@ service cloud.firestore {
             isOwner(uid) &&
             incoming().membershipStatus == 'free' &&
             incoming().batchName == '' &&
-            incoming().adminNote == ''
+            incoming().adminNote == '' &&
+            (!('accessExpiresAt' in incoming()) || incoming().accessExpiresAt == null)
           )
         );
       allow update: if isVerified() && isValidId(uid) && isValidUserProfile(incoming()) &&
@@ -252,9 +305,16 @@ service cloud.firestore {
         incoming().email == existing().email &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'membershipStatus', 'batchName', 'adminNote', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'membershipStatus', 'batchName', 'adminNote', 'accessExpiresAt', 'updatedAt'])) ||
           (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])) ||
-          (isOwner(uid) && existing().membershipStatus == 'free' && incoming().membershipStatus == 'pending' &&
+          (isOwner(uid) && (
+            existing().membershipStatus == 'free' || (
+              existing().membershipStatus == 'paid' &&
+              'accessExpiresAt' in existing() &&
+              existing().accessExpiresAt != null &&
+              existing().accessExpiresAt <= request.time
+            )
+          ) && incoming().membershipStatus == 'pending' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['membershipStatus', 'updatedAt']) &&
             existsAfter(/databases/$(database)/documents/accessRequests/$(uid)))
         );
@@ -277,7 +337,10 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-          (isOwner(uid) && existing().status in ['pending', 'declined'] && incoming().status == 'pending' &&
+          (isOwner(uid) && (
+            existing().status in ['pending', 'declined'] ||
+            (existing().status == 'approved' && !isPaidUser())
+          ) && incoming().status == 'pending' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['studentName', 'message', 'paymentReference', 'status', 'updatedAt']))
         );
       allow delete: if isAdmin() && isValidId(uid);
@@ -423,6 +486,42 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['masteredVerbs', 'completedLessons', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // ---------- /userSessions/{uid} (Single-device session lock) ----------
+    match /userSessions/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(uid) && isValidUserSession(incoming()) &&
+        incoming().userId == uid &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(uid) &&
+            incoming().revokedByAdmin == false &&
+            incoming().activeSessionId != 'revoked'
+          )
+        );
+      allow update: if isVerified() && isValidId(uid) && isValidUserSession(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(uid) &&
+            incoming().revokedByAdmin == false &&
+            incoming().activeSessionId != 'revoked'
+          )
+        );
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // ---------- /studentActivity/{activityId} (Immutable consumption log) ----------
+    match /studentActivity/{activityId} {
+      allow get: if isValidId(activityId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(activityId) && isValidStudentActivity(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(activityId);
     }
   }
 }

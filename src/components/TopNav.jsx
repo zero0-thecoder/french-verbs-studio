@@ -4,7 +4,17 @@ import { FrancoFlowSeal } from './BrandMark';
 import { useAuth } from '../context/AuthContext';
 
 export function TopNav({ activeView, onNavigate }) {
-  const { user, profile, isAdmin, isPaid, openAuthModal, signOutUser, authReady } = useAuth();
+  const {
+    user,
+    profile,
+    isAdmin,
+    isPaid,
+    isAccessExpired,
+    accessExpiresAtMs,
+    openAuthModal,
+    signOutUser,
+    authReady,
+  } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [isDark, setIsDark] = useState(() => {
@@ -55,11 +65,22 @@ export function TopNav({ activeView, onNavigate }) {
 
   const membershipLabel = isAdmin
     ? 'Instructor'
-    : isPaid
-      ? 'Paid Access'
-      : profile?.membershipStatus === 'pending'
-        ? 'Pending Approval'
-        : 'Free Account';
+    : isAccessExpired
+      ? 'Access Expired'
+      : isPaid
+        ? 'Paid Access'
+        : profile?.membershipStatus === 'pending'
+          ? 'Pending Approval'
+          : 'Free Account';
+
+  const expiryLabel =
+    !isAdmin && accessExpiresAtMs
+      ? new Date(accessExpiresAtMs).toLocaleDateString('en-CA', {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+        })
+      : '';
 
   const initials = (profile?.displayName || user?.displayName || user?.email || 'FF')
     .split(/\s+/)
@@ -161,11 +182,13 @@ export function TopNav({ activeView, onNavigate }) {
                       )}
                       <span
                         className={
-                          isPaid && !isAdmin
-                            ? 'text-pine'
-                            : profile?.membershipStatus === 'pending'
-                              ? 'text-crimson'
-                              : 'text-ink-muted'
+                          isAccessExpired && !isAdmin
+                            ? 'text-crimson'
+                            : isPaid && !isAdmin
+                              ? 'text-pine'
+                              : profile?.membershipStatus === 'pending'
+                                ? 'text-crimson'
+                                : 'text-ink-muted'
                         }
                       >
                         {membershipLabel}
@@ -179,6 +202,11 @@ export function TopNav({ activeView, onNavigate }) {
                         </>
                       )}
                     </div>
+                    {expiryLabel && (
+                      <p className="text-[11px] font-mono tabular-nums text-ink-subtle pt-0.5">
+                        {isAccessExpired ? `Ended ${expiryLabel}` : `Access ends ${expiryLabel}`}
+                      </p>
+                    )}
                   </div>
                   {isAdmin && (
                     <button

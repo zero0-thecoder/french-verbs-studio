@@ -8,6 +8,7 @@ import {
   ExternalLink,
   FileText,
   RefreshCw,
+  ShieldCheck,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -17,10 +18,67 @@ import {
   formatLessonPdfName,
   loadPdfData,
 } from '../lib/pdfStorage';
+import { useAuth } from '../context/AuthContext';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
-function PdfPageCanvas({ pdfDoc, pageNumber, containerWidth, zoom }) {
+function drawWatermarkOverlay(ctx, width, height, watermarkPrimary, watermarkSecondary) {
+  if (!watermarkPrimary && !watermarkSecondary) return;
+  ctx.save();
+
+  // Diagonal tiled translucent watermark baked directly into canvas pixels
+  const fontSize = Math.max(11, Math.min(18, Math.round(width / 46)));
+  const lineGap = fontSize + 5;
+  const tileW = Math.max(220, Math.round(width / 2.2));
+  const tileH = Math.max(130, Math.round(height / 5.5));
+
+  ctx.translate(width / 2, height / 2);
+  ctx.rotate((-26 * Math.PI) / 180);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const cols = Math.ceil((width + height) / tileW) + 1;
+  const rows = Math.ceil((width + height) / tileH) + 1;
+
+  for (let r = -rows; r <= rows; r += 1) {
+    for (let c = -cols; c <= cols; c += 1) {
+      const x = c * tileW + (r % 2 === 0 ? 0 : tileW / 2);
+      const y = r * tileH;
+      ctx.fillStyle = 'rgba(27, 47, 107, 0.10)';
+      ctx.font = `600 ${fontSize}px system-ui, -apple-system, sans-serif`;
+      if (watermarkPrimary) {
+        ctx.fillText(watermarkPrimary, x, y);
+      }
+      if (watermarkSecondary) {
+        ctx.font = `500 ${Math.max(10, fontSize - 2)}px system-ui, -apple-system, sans-serif`;
+        ctx.fillStyle = 'rgba(27, 47, 107, 0.09)';
+        ctx.fillText(watermarkSecondary, x, y + lineGap);
+      }
+    }
+  }
+  ctx.restore();
+
+  // Crisp subtle footer stamp at the bottom edge of every page
+  ctx.save();
+  const stampSize = Math.max(9, Math.min(11, Math.round(width / 72)));
+  ctx.font = `500 ${stampSize}px system-ui, -apple-system, sans-serif`;
+  ctx.fillStyle = 'rgba(27, 47, 107, 0.42)';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'bottom';
+  const footerText = `Franco Flow · Licensed to ${watermarkSecondary || watermarkPrimary} · Single-device protected copy`;
+  ctx.fillText(footerText, width / 2, height - 8);
+  ctx.restore();
+}
+
+function PdfPageCanvas({
+  pdfDoc,
+  pageNumber,
+  containerWidth,
+  zoom,
+  watermarkPrimary,
+  watermarkSecondary,
+  disableContext,
+}) {
   const canvasRef = useRef(null);
 
   useEffect(() => {
@@ -66,6 +124,16 @@ function PdfPageCanvas({ pdfDoc, pageNumber, containerWidth, zoom }) {
 
         renderTask = page.render(renderParams);
         await renderTask.promise;
+
+        if (!cancelled && (watermarkPrimary || watermarkSecondary)) {
+          drawWatermarkOverlay(
+            ctx,
+            viewport.width,
+            viewport.height,
+            watermarkPrimary,
+            watermarkSecondary
+          );
+        }
       } catch (err) {
         if (err?.name !== 'RenderingCancelledException') {
           // Individual page render failure is ignored cleanly if cancelled
@@ -85,14 +153,19 @@ function PdfPageCanvas({ pdfDoc, pageNumber, containerWidth, zoom }) {
         }
       }
     };
-  }, [pdfDoc, pageNumber, containerWidth, zoom]);
+  }, [pdfDoc, pageNumber, containerWidth, zoom, watermarkPrimary, watermarkSecondary]);
 
   return (
     <div
       data-pdf-page={pageNumber}
-      className="bg-white border border-sand rounded-lg shadow-sm overflow-hidden mx-auto w-fit max-w-full"
+      onContextMenu={disableContext ? (e) => e.preventDefault() : undefined}
+      className="bg-white border border-sand rounded-lg shadow-sm overflow-hidden mx-auto w-fit max-w-full select-none"
     >
-      <canvas ref={canvasRef} className="block max-w-full h-auto" />
+      <canvas
+        ref={canvasRef}
+        draggable={false}
+        className="block max-w-full h-auto pointer-events-none"
+      />
     </div>
   );
 }
@@ -106,6 +179,7 @@ export function PdfViewerCard({
   totalChunks,
   label,
 }) {
+  const { user, profile, isAdmin } = useAuth();
   const viewerRef = useRef(null);
   const [blobUrl, setBlobUrl] = useState('');
   const [pdfDoc, setPdfDoc] = useState(null);
@@ -123,6 +197,13 @@ export function PdfViewerCard({
   const downloadName = sessionNumber
     ? formatLessonPdfFileName({ sessionNumber, kind })
     : fileName || `${kind}-document.pdf`;
+
+  const watermarkPrimary = !isAdmin
+    ? (profile?.displayName || user?.displayName || 'Franco Flow Student').slice(0, 60)
+    : '';
+  const watermarkSecondary = !isAdmin
+    ? (user?.email || profile?.email || 'Protected Copy').slice(0, 80)
+    : '';
 
   useEffect(() => {
     const el = viewerRef.current;
@@ -269,7 +350,7 @@ export function PdfViewerCard({
           </div>
         </div>
 
-        {blobUrl && (
+        {isAdmin && blobUrl ? (
           <div className="flex items-center gap-2 shrink-0">
             <a
               href={blobUrl}
@@ -289,7 +370,12 @@ export function PdfViewerCard({
               Download
             </a>
           </div>
-        )}
+        ) : !isAdmin && blobUrl ? (
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-ink-muted shrink-0">
+            <ShieldCheck className="w-3.5 h-3.5 text-pine" />
+            Protected View · Watermarked
+          </span>
+        ) : null}
       </div>
 
       {/* Viewer Body */}
@@ -368,7 +454,8 @@ export function PdfViewerCard({
           <div
             ref={viewerRef}
             onScroll={handleScroll}
-            className="bg-cream/50 p-3 sm:p-4 max-h-[720px] overflow-auto space-y-4"
+            onContextMenu={!isAdmin ? (e) => e.preventDefault() : undefined}
+            className="bg-cream/50 p-3 sm:p-4 max-h-[720px] overflow-auto space-y-4 select-none print:hidden"
           >
             {Array.from({ length: numPages }, (_, idx) => (
               <PdfPageCanvas
@@ -377,9 +464,17 @@ export function PdfViewerCard({
                 pageNumber={idx + 1}
                 containerWidth={containerWidth}
                 zoom={zoom}
+                watermarkPrimary={watermarkPrimary}
+                watermarkSecondary={watermarkSecondary}
+                disableContext={!isAdmin}
               />
             ))}
           </div>
+          {!isAdmin && (
+            <div className="hidden print:block p-8 text-center text-sm text-ink-muted">
+              Printing is disabled for protected Franco Flow lesson documents.
+            </div>
+          )}
         </div>
       ) : null}
     </div>

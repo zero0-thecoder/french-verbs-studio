@@ -23,6 +23,7 @@ import { speakFrench } from '../data/verbsData';
 import { RichNoteRenderer } from './RichNoteRenderer';
 import { CrimsonWave } from './BrandMark';
 import { PdfViewerCard } from './PdfViewerCard';
+import { logStudentActivity } from '../lib/activityTracker';
 import { LessonQuizPlayer } from './LessonQuizPlayer';
 import { SECTION_QUIZZES } from '../data/sectionQuizzes';
 
@@ -65,12 +66,23 @@ export function NotesView({
     profile,
     isAdmin,
     isPaid,
+    isAccessExpired,
+    accessExpiresAtMs,
     accessRequest,
     completedLessons,
     toggleLessonCompleted,
     submitAccessRequest,
     openAuthModal,
   } = useAuth();
+
+  const expiryDateText =
+    !isAdmin && accessExpiresAtMs
+      ? new Date(accessExpiresAtMs).toLocaleDateString('en-CA', {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+        })
+      : '';
 
   const [skillFilter, setSkillFilter] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -247,6 +259,18 @@ export function NotesView({
         if (snap.exists()) {
           const data = snap.data();
           setLessonContent(data);
+          logStudentActivity({
+            user,
+            profile,
+            isAdmin,
+            eventType: 'lesson_view',
+            targetId: selectedLessonId,
+            targetTitle: selectedLesson?.title || 'Lesson Note',
+            category: selectedLesson?.category || 'Lesson',
+            detail: selectedLesson?.weekNumber
+              ? `Week ${selectedLesson.weekNumber} · ${selectedLesson.accessTier === 'paid' ? 'Paid' : 'Free'}`
+              : '',
+          });
           // If session is PDF-only (no written notes), open the Teaching Guide tab automatically
           const hasText = Boolean(
             (data.bodyMarkdown || '').trim() ||
@@ -287,7 +311,53 @@ export function NotesView({
     selectedHasNotePdf,
     selectedHasLiveQuiz,
     selectedHasPracticePdf,
+    selectedLesson?.title,
+    selectedLesson?.category,
+    selectedLesson?.weekNumber,
+    selectedLesson?.accessTier,
+    user,
+    profile,
+    isAdmin,
   ]);
+
+  // Log PDF and live quiz views when student switches tabs inside a readable lesson
+  useEffect(() => {
+    if (!selectedLesson || !canReadSelected) return;
+    if (readerTab === 'notePdf') {
+      logStudentActivity({
+        user,
+        profile,
+        isAdmin,
+        eventType: 'pdf_view',
+        targetId: `${selectedLesson.id}_notePdf`,
+        targetTitle: `${selectedLesson.title} (Teaching Guide)`,
+        category: 'Teaching Guide PDF',
+        detail: selectedLesson.category || '',
+      });
+    } else if (readerTab === 'practicePdf') {
+      logStudentActivity({
+        user,
+        profile,
+        isAdmin,
+        eventType: 'pdf_view',
+        targetId: `${selectedLesson.id}_practicePdf`,
+        targetTitle: `${selectedLesson.title} (Practice Workbook)`,
+        category: 'Practice PDF',
+        detail: selectedLesson.category || '',
+      });
+    } else if (readerTab === 'quiz') {
+      logStudentActivity({
+        user,
+        profile,
+        isAdmin,
+        eventType: 'quiz_start',
+        targetId: `${selectedLesson.id}_liveQuiz`,
+        targetTitle: `${selectedLesson.title} — Live Quiz`,
+        category: 'Lesson Quiz',
+        detail: selectedLesson.liveQuizCount ? `${selectedLesson.liveQuizCount} questions` : '',
+      });
+    }
+  }, [readerTab, selectedLesson, canReadSelected, user, profile, isAdmin]);
 
   // Lazy-load protected live practice quiz when student opens Quiz tab or Side-by-Side mode
   useEffect(() => {
@@ -369,11 +439,15 @@ export function NotesView({
           <span className="font-medium text-ink">
             {isAdmin
               ? 'Instructor view · All lessons unlocked'
-              : isPaid
-                ? 'Paid member · Full library unlocked'
-                : profile?.membershipStatus === 'pending'
-                  ? 'Access request pending instructor approval'
-                  : 'Free preview · Locked notes require approval'}
+              : isAccessExpired
+                ? `Paid access expired${expiryDateText ? ` on ${expiryDateText}` : ''} · Renew to unlock`
+                : isPaid
+                  ? expiryDateText
+                    ? `Paid member · Active until ${expiryDateText}`
+                    : 'Paid member · Full library unlocked'
+                  : profile?.membershipStatus === 'pending'
+                    ? 'Access request pending instructor approval'
+                    : 'Free preview · Locked notes require approval'}
           </span>
           {!isPaid && user && (
             <span className="text-xs text-ink-subtle">
@@ -841,12 +915,14 @@ export function NotesView({
                     </div>
                     <div className="space-y-1">
                       <h3 className="font-display text-xl font-semibold text-royal">
-                        Enrolled student material
+                        {isAccessExpired
+                          ? 'Your paid access has expired'
+                          : 'Enrolled student material'}
                       </h3>
                       <p className="text-sm text-ink-muted leading-relaxed max-w-xl">
-                        This lesson body is protected for approved Franco Flow students. Request
-                        access after enrollment and your instructor will unlock the full library
-                        manually.
+                        {isAccessExpired
+                          ? `Your subscription ended${expiryDateText ? ` on ${expiryDateText}` : ''}. Submit a renewal request below or message your instructor to extend your access.`
+                          : 'This lesson body is protected for approved Franco Flow students. Request access after enrollment and your instructor will unlock the full library manually.'}
                       </p>
                     </div>
                   </div>

@@ -132,6 +132,18 @@ html.dark .text-royal-dark {
   color: rgb(var(--ff-royal-text));
 }
 
+html.dark .decoration-royal {
+  text-decoration-color: rgb(var(--ff-royal-text));
+}
+
+html.dark .decoration-royal\/40 {
+  text-decoration-color: rgb(var(--ff-royal-text) / 0.48);
+}
+
+html.dark .hover\:decoration-royal:hover {
+  text-decoration-color: rgb(var(--ff-royal-text));
+}
+
 /* Preserve crisp high-contrast light buttons on dark royal hero banners */
 html.dark a.bg-cream.text-royal-dark,
 html.dark button.bg-cream.text-royal-dark {
